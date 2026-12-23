@@ -1,5 +1,5 @@
 use super::{descriptor, emit};
-use crate::collection::Provider;
+use crate::collection::{Demand, Provider};
 use crate::model::{
     EntityKind, MetricDescriptor, MetricValue, ObservationWindow, ProviderOutput,
     TemporalSemantics, Timestamp, Unavailable, UnavailableKind, Unit,
@@ -17,6 +17,7 @@ struct Sensor {
 /// The authoritative sysinfo and Linux sensor path. Discovery is performed once;
 /// individual read failures remain samples and can recover on the next poll.
 pub struct NativeProvider {
+    demand: Demand,
     system: System,
     sensors: Vec<Sensor>,
 }
@@ -32,6 +33,7 @@ impl NativeProvider {
         let mut sensors = discover_temperatures();
         sensors.extend(discover_frequencies());
         Self {
+            demand: Demand::default(),
             system: System::new(),
             sensors,
         }
@@ -39,6 +41,10 @@ impl NativeProvider {
 }
 
 impl Provider for NativeProvider {
+    fn set_demand(&mut self, demand: Demand) {
+        self.demand = demand;
+    }
+
     fn collect(&mut self, now: &Timestamp, previous: Option<&Timestamp>) -> ProviderOutput {
         if previous.is_none() {
             // sysinfo retains CPU counter baselines internally. Do not let one
@@ -98,6 +104,9 @@ impl Provider for NativeProvider {
         };
         emit(&mut output, ram, now, None, ram_value);
         for sensor in &self.sensors {
+            if !self.demand.includes(sensor.descriptor.unit) {
+                continue;
+            }
             let value =
                 read_number(&sensor.path).map(|value| MetricValue::Float(value * sensor.scale));
             emit(&mut output, sensor.descriptor.clone(), now, None, value);
@@ -223,4 +232,40 @@ fn discover_frequencies() -> Vec<Sensor> {
         });
     }
     sensors
+}
+
+#[test]
+fn collapsed_families_skip_sensor_reads_but_keep_header() {
+    let mut provider = NativeProvider::new();
+    for unit in [Unit::Hertz, Unit::Celsius] {
+        provider.sensors.push(Sensor {
+            descriptor: descriptor(
+                "test",
+                "mock",
+                EntityKind::Sensor,
+                "test",
+                unit,
+                "test",
+                "test",
+            ),
+            path: PathBuf::from("/nonexistent-sia-test"),
+            scale: 1.0,
+        });
+    }
+    let now = Timestamp {
+        identity: crate::model::ClockIdentity {
+            domain: "mock".into(),
+            boot_id: "mock".into(),
+            time_namespace_id: "mock".into(),
+        },
+        mono_ns: 1,
+    };
+    provider.set_demand(Demand {
+        utilization: false,
+        temperatures: false,
+        frequencies: false,
+    });
+    assert_eq!(provider.collect(&now, None).samples.len(), 2);
+    provider.set_demand(Demand::default());
+    assert!(provider.collect(&now, None).samples.len() >= 4);
 }

@@ -1,8 +1,8 @@
 use super::{descriptor, emit};
-use crate::collection::Provider;
+use crate::collection::{Demand, Provider};
 use crate::model::{
-    Capability, EntityKind, MetricDescriptor, MetricSample, MetricValue, ProviderOutput,
-    TemporalSemantics, Timestamp, Unavailable, UnavailableKind, Unit,
+    Capability, EntityKind, MetricDescriptor, MetricSample, ProviderOutput, TemporalSemantics,
+    Timestamp, Unavailable, UnavailableKind, Unit,
 };
 
 /// Hardware-free initialization seam, including recoverable initialization errors.
@@ -24,9 +24,13 @@ where
 pub trait NvidiaSource {
     fn descriptors(&self) -> Vec<MetricDescriptor>;
     fn read(&mut self, now: &Timestamp) -> Vec<MetricSample>;
+    fn read_selected(&mut self, now: &Timestamp, _demand: Demand) -> Vec<MetricSample> {
+        self.read(now)
+    }
 }
 
 pub struct NvidiaProvider {
+    demand: Demand,
     initializer: Box<dyn NvidiaInitializer>,
     source: Option<Box<dyn NvidiaSource>>,
     initialization_failure: Option<Unavailable>,
@@ -35,6 +39,7 @@ pub struct NvidiaProvider {
 impl NvidiaProvider {
     pub fn new(initializer: impl NvidiaInitializer + 'static) -> Self {
         Self {
+            demand: Demand::default(),
             initializer: Box::new(initializer),
             source: None,
             initialization_failure: None,
@@ -47,7 +52,14 @@ impl NvidiaProvider {
 }
 
 impl Provider for NvidiaProvider {
+    fn set_demand(&mut self, demand: Demand) {
+        self.demand = demand;
+    }
+
     fn collect(&mut self, now: &Timestamp, _previous: Option<&Timestamp>) -> ProviderOutput {
+        if !self.demand.utilization && !self.demand.temperatures && !self.demand.frequencies {
+            return ProviderOutput::default();
+        }
         let retry = self
             .initialization_failure
             .as_ref()
@@ -64,7 +76,8 @@ impl Provider for NvidiaProvider {
         }
         if let Some(source) = &mut self.source {
             let mut descriptors = source.descriptors();
-            let samples = source.read(now);
+            descriptors.retain(|d| self.demand.includes(d.unit));
+            let samples = source.read_selected(now, self.demand);
             for descriptor in &mut descriptors {
                 if let Some(sample) = samples.iter().find(|sample| {
                     sample.metric_id == descriptor.metric_id
@@ -174,6 +187,7 @@ impl NvidiaInitializer for NativeInitializer {
 #[cfg(feature = "nvidia")]
 mod nvml {
     use super::*;
+    use crate::model::MetricValue;
     use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
     use nvml_wrapper::error::NvmlError;
     use nvml_wrapper::{Device, Nvml};
@@ -222,6 +236,10 @@ mod nvml {
         }
 
         fn read(&mut self, now: &Timestamp) -> Vec<MetricSample> {
+            self.read_selected(now, Demand::default())
+        }
+
+        fn read_selected(&mut self, now: &Timestamp, demand: Demand) -> Vec<MetricSample> {
             let device = self.nvml.device_by_index(0).map_err(unavailable);
             let device = device.and_then(|device| {
                 if identity(&device)? != self.entity_id {
@@ -231,7 +249,11 @@ mod nvml {
                 }
             });
             let mut output = ProviderOutput::default();
-            for descriptor in self.descriptors() {
+            for descriptor in self
+                .descriptors()
+                .into_iter()
+                .filter(|d| demand.includes(d.unit))
+            {
                 let value = match &device {
                     Err(reason) => Err(reason.clone()),
                     Ok(device) => read_metric(device, &descriptor.metric_id),

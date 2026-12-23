@@ -2,11 +2,43 @@ use crate::clock::Clock;
 use crate::model::{CollectionBatch, ProviderOutput, Timestamp};
 use std::{fmt, io};
 
+/// Consumers can opt out of whole sensor families. Default collectors read everything.
+#[derive(Clone, Copy, Debug)]
+pub struct Demand {
+    pub utilization: bool,
+    pub temperatures: bool,
+    pub frequencies: bool,
+}
+
+impl Default for Demand {
+    fn default() -> Self {
+        Self {
+            utilization: true,
+            temperatures: true,
+            frequencies: true,
+        }
+    }
+}
+
+impl Demand {
+    pub fn includes(self, unit: crate::model::Unit) -> bool {
+        use crate::model::Unit;
+        match unit {
+            Unit::Hertz => self.frequencies,
+            Unit::Celsius => self.temperatures,
+            Unit::Percent => self.utilization,
+            _ => true,
+        }
+    }
+}
+
 /// Providers receive only a compatible previous observation. A missing previous
 /// observation also instructs stateful providers to reset interval baselines.
 /// The timestamp is the actual clock reading at the start of this poll; vendor
 /// timestamps and vendor windows, when known, belong in the sample separately.
 pub trait Provider {
+    fn set_demand(&mut self, _demand: Demand) {}
+
     fn collect(&mut self, now: &Timestamp, previous: Option<&Timestamp>) -> ProviderOutput;
 }
 
@@ -41,6 +73,12 @@ impl<C: Clock> Collector<C> {
             clock,
             providers,
             previous: None,
+        }
+    }
+
+    pub fn set_demand(&mut self, demand: Demand) {
+        for provider in &mut self.providers {
+            provider.set_demand(demand);
         }
     }
 
