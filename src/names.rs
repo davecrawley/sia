@@ -101,8 +101,8 @@ impl Topology {
                 "Ethernet".into()
             }
             _ if chip.starts_with("acpitz") => "ACPI thermal zone".into(),
-            _ if chip.starts_with("nvme") && raw == "Composite" => "NVMe SSD".into(),
-            _ if chip.starts_with("nvme") => format!("NVMe SSD {raw}"),
+            _ if chip.starts_with("nvme") && raw == "Composite" => "SSD - NVMe".into(),
+            _ if chip.starts_with("nvme") => format!("SSD - NVMe {raw}"),
             _ if chip == "coretemp" && raw.starts_with("Package id ") => "CPU".into(),
             _ if chip == "coretemp" => raw
                 .strip_prefix("Core ")

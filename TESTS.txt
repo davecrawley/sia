@@ -1,0 +1,127 @@
+rustc 1.100.1 (20ddd0171 2026-11-25)
+Phase 2d Linux x86_64. Headless UI tests. ARM compile check only.
++ cargo fmt --check
++ git diff --check
++ for flags in '' '--no-default-features'
++ cargo test --locked
+   Compiling sia v0.0.1 (.)
+    Finished `test` profile [unoptimized] target(s) in 4.34s
+     Running unittests src/lib.rs (target/debug/build/sia/88aeaa5f8ab9a447/out/sia-88aeaa5f8ab9a447)
+
+running 1 test
+test providers::native::collapsed_families_skip_sensor_reads_but_keep_header ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/sia/76948d23e2f14219/out/sia-76948d23e2f14219)
+
+running 30 tests
+test monitor::tests::gen5_link ... ok
+test monitor::tests::high_busy_low_throughput ... ok
+test monitor::tests::pressure_uses_some ... ok
+test monitor::tests::sd_and_emmc_whole_devices ... ok
+test monitor::tests::shared_device_selection_and_unknown_capacity ... ok
+test monitor::tests::thermal_and_generic_are_distinct ... ok
+test names::sparse_ids_and_siblings ... ok
+test phase_one_settings_migrate_and_round_trip ... ok
+test primary_before_disk_in_legend_and_controls ... ok
+test line_width_migrates_and_persists ... ok
+test monitor::card_poll_restarts_after_fold_or_replacement ... ok
+test monitor::perf::tests::imc_scale_and_event ... ok
+test monitor::perf::tests::perf_multiplexing_reset_and_first_sample ... ok
+test scrolling_ruler_keeps_grid_phase ... ok
+test reverse_resize_consumes_scroll_before_expanding_graphs ... ok
+test respect_screen_and_frame ... ok
+test fold_preserves_plot_height_across_delayed_window_events ... ok
+test ruler_follows_grid_on_linked_plots ... ok
+test status_line_preserves_primary_readings_at_large_font ... ok
+test tests::history_ignores_old_points_and_missing_samples ... ok
+test uptime_boundaries ... ok
+test utilization_ticks_at_large_font ... ok
+test wide_configuration_row_and_graph_order ... ok
+test collapsed_graphs_flow_into_settings_and_split_at_open_panels ... ok
+test sensor_order_and_core_toggle_survive_wrapping ... ok
+test cpu_legend_click_toggles_both_plots ... ok
+test status_row_keeps_native_title ... ok
+test startup_recovers_after_ignored_resize_and_late_window_restore ... ok
+test font_change_resizes_once_in_each_direction ... ok
+test tests::layouts_keep_sensor_choices_and_idle_between_samples ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.53s
+
+   Doc-tests sia
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
++ cargo build --locked
+   Compiling sia v0.0.1 (.)
+    Finished `dev` profile [unoptimized] target(s) in 3.55s
++ cargo clippy --locked --all-targets -- -D warnings
+    Checking sia v0.0.1 (.)
+    Finished `dev` profile [unoptimized] target(s) in 1.88s
++ for flags in '' '--no-default-features'
++ cargo test --locked --no-default-features
+   Compiling sia v0.0.1 (.)
+    Finished `test` profile [unoptimized] target(s) in 3.69s
+     Running unittests src/lib.rs (target/debug/build/sia/d6a7a43951dcf26f/out/sia-d6a7a43951dcf26f)
+
+running 1 test
+test providers::native::collapsed_families_skip_sensor_reads_but_keep_header ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/debug/build/sia/c53adbcb929c6c97/out/sia-c53adbcb929c6c97)
+
+running 30 tests
+test line_width_migrates_and_persists ... ok
+test monitor::card_poll_restarts_after_fold_or_replacement ... ok
+test monitor::perf::tests::imc_scale_and_event ... ok
+test monitor::perf::tests::perf_multiplexing_reset_and_first_sample ... ok
+test monitor::tests::sd_and_emmc_whole_devices ... ok
+test monitor::tests::pressure_uses_some ... ok
+test monitor::tests::thermal_and_generic_are_distinct ... ok
+test monitor::tests::shared_device_selection_and_unknown_capacity ... ok
+test monitor::tests::high_busy_low_throughput ... ok
+test names::sparse_ids_and_siblings ... ok
+test monitor::tests::gen5_link ... ok
+test phase_one_settings_migrate_and_round_trip ... ok
+test scrolling_ruler_keeps_grid_phase ... ok
+test primary_before_disk_in_legend_and_controls ... ok
+test collapsed_graphs_flow_into_settings_and_split_at_open_panels ... ok
+test cpu_legend_click_toggles_both_plots ... ok
+test respect_screen_and_frame ... ok
+test ruler_follows_grid_on_linked_plots ... ok
+test tests::history_ignores_old_points_and_missing_samples ... ok
+test status_line_preserves_primary_readings_at_large_font ... ok
+test uptime_boundaries ... ok
+test sensor_order_and_core_toggle_survive_wrapping ... ok
+test reverse_resize_consumes_scroll_before_expanding_graphs ... ok
+test wide_configuration_row_and_graph_order ... ok
+test fold_preserves_plot_height_across_delayed_window_events ... ok
+test utilization_ticks_at_large_font ... ok
+test status_row_keeps_native_title ... ok
+test font_change_resizes_once_in_each_direction ... ok
+test startup_recovers_after_ignored_resize_and_late_window_restore ... ok
+test tests::layouts_keep_sensor_choices_and_idle_between_samples ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.70s
+
+   Doc-tests sia
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
++ cargo build --locked --no-default-features
+   Compiling sia v0.0.1 (.)
+    Finished `dev` profile [unoptimized] target(s) in 2.73s
++ cargo clippy --locked --all-targets --no-default-features -- -D warnings
+    Checking sia v0.0.1 (.)
+    Finished `dev` profile [unoptimized] target(s) in 1.56s
++ cargo check --locked --target aarch64-unknown-linux-gnu --no-default-features
+    Checking sia v0.0.1 (.)
+    Finished `dev` profile [unoptimized] target(s) in 1.72s
++ echo PASS
+PASS

@@ -92,6 +92,9 @@ pub enum EntityKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
+    Bandwidth,
+    Pressure,
+    Watts,
     Percent,
     Bytes,
     Celsius,

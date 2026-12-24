@@ -12,6 +12,7 @@ name = "sia"
 path = "src/main.rs"
 
 [dependencies]
+libc = "0.2"
 eframe = { version = "0.28", features = ["wgpu", "persistence"] }
 egui = "0.28"
 egui_plot = "0.28"
@@ -43,3 +44,6 @@ assets = [
     ["deb_assets/sia.desktop", "usr/share/applications/", "644"],
     ["deb_assets/sia.png", "usr/share/pixmaps/sia.png", "644"],
 ]
+
+[dev-dependencies]
+ron = "0.8"

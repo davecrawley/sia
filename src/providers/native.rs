@@ -20,6 +20,7 @@ pub struct NativeProvider {
     demand: Demand,
     system: System,
     sensors: Vec<Sensor>,
+    skip: std::collections::BTreeSet<String>,
 }
 
 impl Default for NativeProvider {
@@ -36,11 +37,15 @@ impl NativeProvider {
             demand: Demand::default(),
             system: System::new(),
             sensors,
+            skip: Default::default(),
         }
     }
 }
 
 impl Provider for NativeProvider {
+    fn skip(&mut self, keys: &std::collections::BTreeSet<String>) {
+        self.skip.clone_from(keys)
+    }
     fn set_demand(&mut self, demand: Demand) {
         self.demand = demand;
     }
@@ -104,7 +109,13 @@ impl Provider for NativeProvider {
         };
         emit(&mut output, ram, now, None, ram_value);
         for sensor in &self.sensors {
-            if !self.demand.includes(sensor.descriptor.unit) {
+            if !self.demand.includes(sensor.descriptor.unit)
+                || self.skip.contains(&format!(
+                    "{}:{}",
+                    sensor.descriptor.metric_id, sensor.descriptor.entity_id
+                ))
+            {
+                output.descriptors.push(sensor.descriptor.clone());
                 continue;
             }
             let value =
@@ -264,6 +275,7 @@ fn collapsed_families_skip_sensor_reads_but_keep_header() {
         utilization: false,
         temperatures: false,
         frequencies: false,
+        ..Default::default()
     });
     assert_eq!(provider.collect(&now, None).samples.len(), 2);
     provider.set_demand(Demand::default());

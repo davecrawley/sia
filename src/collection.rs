@@ -6,6 +6,9 @@ use std::{fmt, io};
 #[derive(Clone, Copy, Debug)]
 pub struct Demand {
     pub utilization: bool,
+    pub bandwidth: bool,
+    pub power: bool,
+    pub skip_gpu: u16,
     pub temperatures: bool,
     pub frequencies: bool,
 }
@@ -14,6 +17,9 @@ impl Default for Demand {
     fn default() -> Self {
         Self {
             utilization: true,
+            bandwidth: true,
+            power: true,
+            skip_gpu: 0,
             temperatures: true,
             frequencies: true,
         }
@@ -27,6 +33,8 @@ impl Demand {
             Unit::Hertz => self.frequencies,
             Unit::Celsius => self.temperatures,
             Unit::Percent => self.utilization,
+            Unit::Bandwidth => self.bandwidth,
+            Unit::Watts => self.power,
             _ => true,
         }
     }
@@ -37,6 +45,7 @@ impl Demand {
 /// The timestamp is the actual clock reading at the start of this poll; vendor
 /// timestamps and vendor windows, when known, belong in the sample separately.
 pub trait Provider {
+    fn skip(&mut self, _keys: &std::collections::BTreeSet<String>) {}
     fn set_demand(&mut self, _demand: Demand) {}
 
     fn collect(&mut self, now: &Timestamp, previous: Option<&Timestamp>) -> ProviderOutput;
@@ -76,6 +85,11 @@ impl<C: Clock> Collector<C> {
         }
     }
 
+    pub fn skip(&mut self, keys: std::collections::BTreeSet<String>) {
+        for p in &mut self.providers {
+            p.skip(&keys)
+        }
+    }
     pub fn set_demand(&mut self, demand: Demand) {
         for provider in &mut self.providers {
             provider.set_demand(demand);

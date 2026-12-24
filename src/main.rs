@@ -1,3 +1,4 @@
+mod monitor;
 mod names;
 use eframe::egui;
 use egui::Color32;
@@ -55,7 +56,15 @@ impl RollingSeries {
         }
     }
 
-    fn draw(&self, ui: &mut egui_plot::PlotUi, xmin: f64, scale: f64, name: &str, color: Color32) {
+    fn draw(
+        &self,
+        ui: &mut egui_plot::PlotUi,
+        xmin: f64,
+        scale: f64,
+        name: &str,
+        color: Color32,
+        width: f32,
+    ) {
         // Separate segments prevent interpolation through unavailable samples.
         let mut segment = Vec::new();
         for &[x, y] in self
@@ -68,12 +77,18 @@ impl RollingSeries {
                 ui.line(
                     Line::new(PlotPoints::from(std::mem::take(&mut segment)))
                         .name(name)
-                        .color(color),
+                        .color(color)
+                        .width(width),
                 );
             }
         }
         if !segment.is_empty() {
-            ui.line(Line::new(PlotPoints::from(segment)).name(name).color(color));
+            ui.line(
+                Line::new(PlotPoints::from(segment))
+                    .name(name)
+                    .color(color)
+                    .width(width),
+            );
         }
     }
 }
@@ -86,37 +101,91 @@ struct ViewMetric {
     color: Color32,
 }
 
-const GRAPHS: [(Unit, &str); 3] = [
+fn ruler_cells(left: f64, right: f64, step: f64) -> impl Iterator<Item = (i64, f64, f64)> {
+    let range = if step > 0. && step.is_finite() && (right - left) / step < 100000. {
+        (left / step).floor() as i64..(right / step).ceil() as i64
+    } else {
+        0..0
+    };
+    range.map(move |n| {
+        (
+            n,
+            left.max(n as f64 * step),
+            right.min((n + 1) as f64 * step),
+        )
+    })
+}
+
+fn uptime(seconds: u64) -> String {
+    let (d, h, m, s) = (
+        seconds / 86400,
+        seconds / 3600 % 24,
+        seconds / 60 % 60,
+        seconds % 60,
+    );
+    match seconds {
+        0..60 => format!("Uptime {seconds}s"),
+        60..3600 => format!("Uptime {seconds}s / {m}m {s}s"),
+        3600..86400 => format!("Uptime {seconds}s / {h}h {m}m {s}s"),
+        _ => format!("Uptime {seconds}s / {d}d {h}h {m}m {s}s"),
+    }
+}
+
+// Display order is independent of the stored preference and collector indices.
+const DISPLAY_ORDER: [usize; 6] = [0, 2, 1, 3, 4, 5];
+const GRAPHS: [(Unit, &str); 6] = [
     (Unit::Percent, "Utilization (%)"),
+    (Unit::Bandwidth, "Bandwidth (%)"),
     (Unit::Celsius, "Temperatures (°C)"),
+    (Unit::Pressure, "Resource Pressure (%)"),
+    (Unit::Watts, "Power (W)"),
     (Unit::Hertz, "Frequencies (GHz)"),
 ];
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Preferences {
-    open: [bool; 3],
+    #[serde(deserialize_with = "load_open")]
+    open: [bool; 6],
+    line_width: f32,
     plot_height: f32,
+    #[serde(rename = "configuration_panels")]
     panels: [bool; 3],
     window: f64,
     font: f32,
     color: [u8; 3],
     effective: bool,
     linked: bool,
+    diagnostics: [bool; 2],
     selected: BTreeMap<String, bool>,
+}
+
+fn load_open<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[bool; 6], D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Layout {
+        Current([bool; 6]),
+        Legacy([bool; 3]),
+    }
+    Ok(match serde::Deserialize::deserialize(d)? {
+        Layout::Legacy([u, t, f]) => [u, true, t, false, false, f],
+        Layout::Current(v) => v,
+    })
 }
 
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            open: [true, true, true],
+            open: [true, true, true, false, false, false],
+            line_width: 1.5,
             plot_height: 0.,
-            panels: [true; 3],
+            panels: [false; 3],
             window: 120.0,
             font: 14.0,
             color: [255; 3],
             effective: false,
             linked: true,
+            diagnostics: [false; 2],
             selected: BTreeMap::new(),
         }
     }
@@ -128,7 +197,10 @@ fn color(name: &str) -> Color32 {
         "GPU" => Color32::from_rgb(33, 150, 243),
         "RAM" => Color32::from_rgb(76, 175, 80),
         "VRAM" => Color32::from_rgb(255, 152, 0),
-        // Leave purple, cyan, yellow, pink and teal free for bandwidth and accelerators.
+        "VRAM activity (proxy)" => Color32::from_rgb(185, 110, 255),
+        "PCIe TX" => Color32::from_rgb(0, 225, 245),
+        "PCIe RX" => Color32::from_rgb(255, 104, 181),
+        "RAM traffic" => Color32::from_rgb(255, 222, 42),
         _ => {
             let hash = name
                 .bytes()
@@ -142,6 +214,10 @@ fn color(name: &str) -> Color32 {
 impl ViewMetric {
     fn available(&self) -> bool {
         self.descriptor.entity_id != "gpu:nvidia:unresolved"
+            && !matches!(
+                self.descriptor.capability,
+                sia::model::Capability::Unsupported(_)
+            )
     }
 
     fn key(&self) -> String {
@@ -175,6 +251,10 @@ fn section_header(ui: &mut egui::Ui, title: &str, open: bool) -> bool {
     let h = text.size().y + 6.;
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(h + text.size().x + 6., h), egui::Sense::click());
+    if open && GRAPHS.iter().any(|(_, t)| title.starts_with(t)) {
+        ui.painter()
+            .rect_filled(rect, 3., Color32::from_rgba_unmultiplied(35, 35, 35, 153));
+    }
     if response.hovered() || response.has_focus() {
         ui.painter()
             .rect_filled(rect, 3., ui.visuals().widgets.hovered.bg_fill);
@@ -192,21 +272,40 @@ fn section_header(ui: &mut egui::Ui, title: &str, open: bool) -> bool {
         fg,
         egui::Stroke::NONE,
     ));
-    ui.painter().galley(rect.min + egui::vec2(h, 3.), text, fg);
+    let pos = rect.min + egui::vec2(h, 3.);
+    // The bundled font has only a regular face. Overstrike graph titles.
+    if GRAPHS.iter().any(|(_, name)| title.starts_with(name)) {
+        ui.painter()
+            .galley(pos + egui::vec2(1., 0.), text.clone(), fg);
+    }
+    ui.painter().galley(pos, text, fg);
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
 }
 
-fn resize_by(ui: &egui::Ui, request: &mut Option<Instant>, delta: f32) {
+fn resize_by(ui: &egui::Ui, request: &mut Option<(Instant, f32)>, delta: f32) {
     if !ui.input(|i| {
         i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
     }) {
         let mut size = ui.ctx().screen_rect().size();
-        size.y = (size.y + delta).max(160.);
+        let limit = ui.input(|i| {
+            let v = i.viewport();
+            let frame = v
+                .outer_rect
+                .zip(v.inner_rect)
+                .map_or(0., |(o, i)| (o.height() - i.height()).max(0.));
+            v.monitor_size
+                .map_or(f32::INFINITY, |s| (s.y - frame).max(160.))
+        });
+        let target = (size.y + delta).clamp(160., limit);
+        if (target - size.y).abs() < 0.5 {
+            return;
+        }
+        size.y = target;
         ui.ctx()
             .send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-        *request = Some(Instant::now());
+        *request = Some((Instant::now(), target));
     }
     ui.ctx().request_repaint();
 }
@@ -214,8 +313,8 @@ fn resize_by(ui: &egui::Ui, request: &mut Option<Instant>, delta: f32) {
 const TITLE: &str = "SIA - System Information Analyzer - © David Crawley 2026";
 const PRIMARY: [(&str, &str); 4] = [
     ("CPU", "cpu.utilization"),
-    ("RAM", "memory.occupancy"),
     ("GPU", "gpu.utilization"),
+    ("RAM", "memory.occupancy"),
     ("VRAM", "gpu.memory.occupancy"),
 ];
 
@@ -277,7 +376,7 @@ impl PlotKey {
         painter.rect(
             egui::Rect::from_min_size(area.min, size),
             5.,
-            Color32::from_black_alpha(175),
+            Color32::from_rgba_unmultiplied(35, 35, 35, 153),
             egui::Stroke::new(1_f32, Color32::from_gray(55)),
         );
         for n in 0..cells {
@@ -346,31 +445,34 @@ fn display_order(m: &ViewMetric) -> (u8, &str) {
     let rank = match name {
         "CPU" => 0,
         "GPU" => 1,
-        _ if is_core(m) => 3,
-        _ => 2,
+        "RAM" => 2,
+        "VRAM" => 3,
+        _ if is_core(m) => 6,
+        _ if m.descriptor.metric_id.starts_with("disk.") => 5,
+        _ => 4,
     };
     (rank, name)
 }
 
 struct App {
-    keys: [PlotKey; 3],
+    monitor: monitor::Monitor,
+    keys: [PlotKey; 6],
     hidden_names: BTreeSet<String>,
     collector: Collector<NativeClock>,
     metrics: Vec<ViewMetric>,
     topology: names::Topology,
     prefs: Preferences,
-    panel_heights: [f32; 3],
     draft_font: f32,
     startup_checks: VecDeque<f64>,
     font_fit: Option<u8>,
-    fold_request: Option<Instant>,
+    fold_request: Option<(Instant, f32)>,
+    overflow: f32,
     last_height: Option<f32>,
     styled: Option<(f32, [u8; 3])>,
     capacity: usize,
     origin: Option<Timestamp>,
     start: Instant,
     seconds: f64,
-    sample_count: usize,
     sample_period: Duration,
     last_tick: Instant,
     collection_error: Option<String>,
@@ -381,22 +483,22 @@ impl App {
         let mut app = Self {
             collector: sia::native_collector(),
             metrics: Vec::new(),
+            monitor: Default::default(),
             keys: Default::default(),
             hidden_names: BTreeSet::new(),
             topology: names::Topology::discover(),
-            panel_heights: [0.; 3],
             draft_font: prefs.font,
             prefs,
             startup_checks: VecDeque::new(),
             font_fit: Some(2),
             fold_request: None,
+            overflow: 0.,
             last_height: None,
             styled: None,
             capacity,
             origin: None,
             start: Instant::now(),
             seconds: 0.0,
-            sample_count: 0,
             sample_period: Duration::from_secs_f64((1.0 / sample_hz).max(0.05)),
             last_tick: Instant::now(),
             collection_error: None,
@@ -406,6 +508,31 @@ impl App {
     }
 
     fn sample(&mut self) {
+        let [_, _, temperatures, _, _, frequencies] = self.prefs.open;
+        self.collector.set_demand(Demand {
+            utilization: true,
+            bandwidth: self.prefs.open[1],
+            power: self.prefs.open[4],
+            skip_gpu: self
+                .metrics
+                .iter()
+                .filter(|m| !m.visible || self.hidden_names.contains(&m.name))
+                .fold(0, |mask, m| {
+                    mask | sia::providers::gpu_mask(&m.descriptor.metric_id)
+                }),
+            temperatures,
+            frequencies,
+        });
+        self.collector.skip(
+            self.metrics
+                .iter()
+                .filter(|m| {
+                    (!m.visible || self.hidden_names.contains(&m.name))
+                        && m.descriptor.unit != Unit::Percent
+                })
+                .map(ViewMetric::key)
+                .collect(),
+        );
         let batch = match self.collector.collect() {
             Ok(batch) => batch,
             Err(error) => {
@@ -431,8 +558,56 @@ impl App {
         } else if let Some(relative) = relative {
             self.seconds = relative.as_secs_f64();
         }
-        self.sample_count += 1;
 
+        let rows = self.monitor.poll(
+            &self.prefs,
+            &self.hidden_names,
+            &self.metrics,
+            batch.discontinuity,
+        );
+        self.metrics.retain(|m| {
+            m.descriptor.provider != "phase2"
+                || rows
+                    .iter()
+                    .any(|r| r.id == m.descriptor.metric_id && r.name == m.name)
+        });
+        for r in rows {
+            let metric = if let Some(m) = self
+                .metrics
+                .iter_mut()
+                .find(|m| m.descriptor.metric_id == r.id)
+            {
+                m.descriptor.display_name = r.help;
+                m
+            } else {
+                let descriptor = sia::providers::descriptor(
+                    &r.id,
+                    "local",
+                    sia::model::EntityKind::Sensor,
+                    &r.help,
+                    r.unit,
+                    "phase2",
+                    &r.help,
+                );
+                let visible = self
+                    .prefs
+                    .selected
+                    .get(&format!("{}:local", r.id))
+                    .copied()
+                    .unwrap_or(r.default_on);
+                self.metrics.push(ViewMetric {
+                    descriptor,
+                    series: RollingSeries::new(self.capacity),
+                    visible,
+                    color: color(&r.name),
+                    name: r.name,
+                });
+                self.metrics.last_mut().unwrap()
+            };
+            metric
+                .series
+                .push(self.seconds, r.value.unwrap_or(f64::NAN));
+        }
         for descriptor in batch.descriptors {
             if let Some(metric) = self.metrics.iter_mut().find(|metric| {
                 metric.descriptor.metric_id == descriptor.metric_id
@@ -458,7 +633,7 @@ impl App {
                 let default = match descriptor.metric_id.as_str() {
                     "cpu.frequency" | "gpu.clock.video" => false,
                     "sensor.temperature" => {
-                        !name.contains("Core ") && !name.starts_with("NVMe SSD Sensor")
+                        !name.contains("Core ") && !name.starts_with("SSD - NVMe Sensor")
                     }
                     _ => true,
                 };
@@ -474,6 +649,9 @@ impl App {
             }
         }
         for metric in &mut self.metrics {
+            if metric.descriptor.provider == "phase2" {
+                continue;
+            }
             let sample = batch.samples.iter().find(|sample| {
                 sample.metric_id == metric.descriptor.metric_id
                     && sample.entity_id == metric.descriptor.entity_id
@@ -503,7 +681,7 @@ impl App {
             .unwrap_or_else(|| "—".into())
     }
 
-    fn status_line(&self, ui: &egui::Ui) -> [String; 3] {
+    fn status_line(&self, ui: &egui::Ui) -> [String; 2] {
         let font = egui::TextStyle::Body.resolve(ui.style());
         let width = |s: &str| {
             ui.painter()
@@ -511,70 +689,82 @@ impl App {
                 .size()
                 .x
         };
-        let gap = font.size;
-        let stats = format!(
-            "Uptime: {}s   Samples: {}",
-            self.start.elapsed().as_secs(),
-            self.sample_count
-        );
-        let readings = PRIMARY
+        let secs = self.start.elapsed().as_secs();
+        let mut stats = uptime(secs);
+        let mut readings = PRIMARY
             .map(|(name, id)| format!("{name}: {}", self.latest(id)))
             .join("  ");
-        let mut line = readings;
-        let space = ui.available_width() - width(TITLE) - width(&stats) - 2. * gap;
-        if width(&line) > space {
-            for (title, mid) in [
-                ("SIA © David Crawley 2026", stats.as_str()),
-                ("SIA © David Crawley 2026", ""),
-                ("SIA", ""),
-            ] {
-                if width(title) + width(mid) + width(&line) + 2. * gap <= ui.available_width() {
-                    return [title.into(), mid.into(), line];
-                }
-            }
-            if width(&line) > ui.available_width() {
-                line = line.replace(": ", ":").replace("  ", " ");
-            }
-            return [String::new(), String::new(), line];
+        let budget = ui.available_width() - font.size;
+        if width(&stats) + width(&readings) > budget {
+            stats = format!("Uptime {secs}s");
         }
+        if width(&stats) + width(&readings) > budget {
+            readings = readings.replace(": ", ":").replace("  ", " ");
+        }
+        if width(&stats) + width(&readings) > budget {
+            stats.clear();
+        }
+        let remaining = budget - width(&stats);
         for m in &self.metrics {
             if m.available()
                 && m.descriptor.unit == Unit::Percent
                 && !PRIMARY.iter().any(|(_, id)| *id == m.descriptor.metric_id)
             {
                 if let Some(value) = m.series.last_y().filter(|v| v.is_finite()) {
-                    let next = format!("{line}  {}: {value:.0}%", m.name);
-                    if width(&next) <= space {
-                        line = next;
+                    let next = format!("{readings}  {}: {value:.0}%", m.name);
+                    if width(&next) <= remaining {
+                        readings = next;
                     }
                 }
             }
         }
-        [TITLE.into(), stats, line]
+        [stats, readings]
     }
 
-    fn header(&self, ui: &mut egui::Ui) {
-        let parts = self.status_line(ui);
+    fn status(&self, ui: &mut egui::Ui) {
+        let [stats, readings] = self.status_line(ui);
         let font = egui::TextStyle::Body.resolve(ui.style());
-        let labels = parts.map(|s| {
-            ui.painter()
-                .layout_no_wrap(s, font.clone(), ui.visuals().text_color())
-        });
-        let total: f32 = labels.iter().map(|g| g.size().x).sum();
-        let gap = (ui.available_width() - total).max(0.) / 2.;
-        let (rect, _) = ui.allocate_exact_size(
+        let (r, _) = ui.allocate_exact_size(
             egui::vec2(
                 ui.available_width(),
-                ui.text_style_height(&egui::TextStyle::Body),
+                ui.text_style_height(&egui::TextStyle::Body) + 2.,
             ),
             egui::Sense::hover(),
         );
-        let mut pos = rect.min;
-        for g in labels {
-            let w = g.size().x;
-            ui.painter().galley(pos, g, ui.visuals().text_color());
-            pos.x += w + gap;
+        ui.painter().text(
+            r.left_center(),
+            egui::Align2::LEFT_CENTER,
+            stats,
+            font.clone(),
+            Color32::WHITE,
+        );
+        ui.painter().text(
+            r.right_center(),
+            egui::Align2::RIGHT_CENTER,
+            readings,
+            font,
+            Color32::WHITE,
+        );
+    }
+
+    fn collapsed(&mut self, ui: &mut egui::Ui, pending: &mut Vec<(usize, String)>) {
+        if pending.is_empty() {
+            return;
         }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = self.prefs.font;
+            for (id, title) in pending.drain(..) {
+                if section_header(ui, &title, false) {
+                    if id < GRAPHS.len() {
+                        self.prefs.open[id] = true;
+                    } else {
+                        self.prefs.panels[id - GRAPHS.len()] = true;
+                    }
+                    self.font_fit = Some(1);
+                    ui.ctx().request_repaint();
+                }
+            }
+        });
     }
 
     fn graphs(&mut self, ui: &mut egui::Ui, viewport: f32) {
@@ -588,44 +778,55 @@ impl App {
                 .round();
         } else if let Some(last) = self.last_height {
             if size.y != last {
-                let from_fold = self
-                    .fold_request
-                    .take()
-                    .is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+                let from_fold = self.fold_request.take().is_some_and(|(t, target)| {
+                    t.elapsed() < Duration::from_secs(1) && (size.y - target).abs() <= 1.
+                });
                 if !from_fold && self.startup_checks.is_empty() && count > 0 {
+                    // Grow the viewport through the scrolled region before growing plots.
+                    let dy = size.y - last;
+                    let usable = if dy > 0. {
+                        (dy - self.overflow).max(0.)
+                    } else {
+                        dy
+                    };
+                    let min = (self.prefs.font * 5.).max(110.);
                     self.prefs.plot_height =
-                        (self.prefs.plot_height + (size.y - last) / count as f32).max(110.);
+                        (self.prefs.plot_height.max(min) + usable / count as f32).max(min);
                 }
             }
         }
         self.last_height = Some(size.y);
         let height = self.prefs.plot_height.max(self.prefs.font * 5.);
+        let mut pending = Vec::new();
+        let bottom = DISPLAY_ORDER
+            .into_iter()
+            .rev()
+            .find(|&i| self.prefs.open[i]);
         let mut seen = BTreeSet::new();
         let xmax = self.seconds.max(self.prefs.window);
         let xmin = xmax - self.prefs.window;
-        for (i, (unit, title)) in GRAPHS.iter().copied().enumerate() {
-            let share = self.prefs.open[2] && unit == Unit::Celsius;
-            let expanded = &mut self.prefs.open[i];
+        for i in DISPLAY_ORDER {
+            let (unit, title) = GRAPHS[i];
+            let share = self.prefs.open[5] && unit == Unit::Celsius;
+            if !self.prefs.open[i] {
+                pending.push((i, self.monitor.heading(unit, title)));
+                continue;
+            }
+            self.collapsed(ui, &mut pending);
             let lines = || {
                 self.metrics
                     .iter()
                     .filter(|m| m.available() && m.visible && m.descriptor.unit == unit)
             };
-            if section_header(ui, title, *expanded) {
-                *expanded = !*expanded;
-                let step = height + ui.spacing().item_spacing.y;
-                resize_by(
-                    ui,
-                    &mut self.fold_request,
-                    if *expanded { step } else { -step },
-                );
-            }
-            if !*expanded {
-                continue;
+            let mut heading = self.monitor.heading(unit, title);
+            if matches!(unit, Unit::Bandwidth | Unit::Pressure | Unit::Watts)
+                && !lines().any(|m| m.series.last_y().is_some_and(f64::is_finite))
+            {
+                heading.push_str("   — no readings");
             }
             let mut low = f64::INFINITY;
             let mut high = f64::NEG_INFINITY;
-            if unit == Unit::Percent {
+            if matches!(unit, Unit::Percent | Unit::Bandwidth | Unit::Pressure) {
                 (low, high) = (0., 100.);
             } else {
                 for m in lines().filter(|m| !self.hidden_names.contains(&m.name)) {
@@ -641,22 +842,33 @@ impl App {
                 }
                 let pad = ((high - low) * 0.1).max(if unit == Unit::Celsius { 2. } else { 0.05 });
                 low -= pad;
-                if unit == Unit::Hertz {
+                if matches!(unit, Unit::Hertz | Unit::Watts) {
                     low = low.max(0.);
+                    high = high.max(0.1);
                 }
                 high += pad;
             }
             let font = self.prefs.font;
+            let separate = bottom != Some(i);
+            let step = std::cell::Cell::new(0.);
+            let grid = egui_plot::log_grid_spacer(10);
             let mut plot = Plot::new(title)
+                .x_grid_spacer(|input| {
+                    let marks = grid(input);
+                    if let Some(mark) = marks.first() {
+                        step.set(marks.iter().fold(mark.step_size, |s, m| s.min(m.step_size)));
+                    }
+                    marks
+                })
                 .allow_scroll(false)
-                .height(height)
+                .height(if separate { height - 9. } else { height })
                 .custom_x_axes(vec![AxisHints::new_x()
                     .min_thickness(font * 1.6)
                     .label_spacing(60.0..=61.0)])
                 .custom_y_axes(vec![AxisHints::new_y()
                     .min_thickness(font * 1.65)
                     .label_spacing(font * 1.5..=font * 1.5 + 1.)]);
-            if unit == Unit::Percent {
+            if matches!(unit, Unit::Percent | Unit::Bandwidth | Unit::Pressure) {
                 // Use quarter-scale ticks even when automatic tick spacing would hide them.
                 let major = if height - font * 1.6 >= font * 6. {
                     25
@@ -685,6 +897,9 @@ impl App {
                         })]);
             }
             if self.prefs.linked {
+                if bottom != Some(i) {
+                    plot = plot.show_axes([false, true]);
+                }
                 plot = plot.link_axis(egui::Id::new("time"), true, false);
             }
             let mut entries = lines().collect::<Vec<_>>();
@@ -710,41 +925,67 @@ impl App {
                     true
                 });
             }
-            entries.retain(|m| seen.insert(m.name.as_str()));
+            entries.retain(|m| seen.insert(m.name.clone()));
             let key = &mut self.keys[i];
             let response = plot.show(ui, |p| {
                 p.set_plot_bounds(PlotBounds::from_min_max([xmin, low], [xmax, high]));
                 for m in lines() {
                     if !self.hidden_names.contains(&m.name) {
-                        m.series
-                            .draw(p, xmin, m.scale(self.prefs.effective), &m.name, m.color);
+                        m.series.draw(
+                            p,
+                            xmin,
+                            m.scale(self.prefs.effective),
+                            &m.name,
+                            m.color,
+                            self.prefs.line_width,
+                        );
                     }
                 }
             });
-            key.show(
-                ui,
-                *response.transform.frame(),
-                i,
-                &entries,
-                &mut self.hidden_names,
-            );
+            let mut frame = *response.transform.frame();
+            if separate {
+                let (strip, _) = ui.allocate_exact_size(
+                    egui::vec2(
+                        ui.available_width(),
+                        (9. - ui.spacing().item_spacing.y).max(3.),
+                    ),
+                    egui::Sense::hover(),
+                );
+                let t = &response.transform;
+                let start = t.bounds().min()[0];
+                // Preserve the phase while scrolling, including partial end cells.
+                for (n, x0, x1) in ruler_cells(start, t.bounds().max()[0], step.get()) {
+                    let left = t.position_from_point_x(x0).max(frame.left());
+                    let right = t.position_from_point_x(x1).min(frame.right());
+                    let y = strip.top() - ui.spacing().item_spacing.y;
+                    let rect =
+                        egui::Rect::from_min_max(egui::pos2(left, y), egui::pos2(right, y + 3.));
+                    ui.painter().rect_filled(
+                        rect,
+                        0.,
+                        if n % 2 == 0 {
+                            Color32::WHITE
+                        } else {
+                            Color32::from_gray(157)
+                        },
+                    );
+                }
+            }
+            let top = frame.shrink(5.);
+            let mut overlay = ui.child_ui(top, egui::Layout::top_down(egui::Align::LEFT), None);
+            overlay.set_clip_rect(ui.clip_rect().intersect(top));
+            if section_header(&mut overlay, &heading, true) {
+                self.prefs.open[i] = false;
+                self.font_fit = Some(1);
+                ui.ctx().request_repaint();
+            }
+            frame.min.y = overlay.cursor().top() - 5.;
+            key.show(ui, frame, i, &entries, &mut self.hidden_names);
         }
+        self.settings(ui, &mut pending);
     }
 
-    fn settings(&mut self, ui: &mut egui::Ui) {
-        self.panel(ui, 0, "Display", |app, ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.add(egui::Slider::new(&mut app.prefs.window, 30.0..=900.0).text("Window (s)"));
-                ui.checkbox(&mut app.prefs.linked, "Link time axes");
-                ui.add(egui::Slider::new(&mut app.draft_font, 10.0..=40.0).text("Font size"));
-                if !ui.input(|i| i.pointer.primary_down()) {
-                    app.prefs.font = app.draft_font;
-                }
-                ui.label("Text color");
-                ui.color_edit_button_srgb(&mut app.prefs.color);
-            });
-        });
-        ui.separator();
+    fn settings(&mut self, ui: &mut egui::Ui, pending: &mut Vec<(usize, String)>) {
         let mut cores = BTreeMap::new();
         for (i, m) in self.metrics.iter().enumerate() {
             if is_core(m) {
@@ -752,126 +993,145 @@ impl App {
                 row[usize::from(m.descriptor.unit == Unit::Hertz)] = Some(i);
             }
         }
-        let sensors_clicked = section_header(ui, "Sensors", self.prefs.panels[1]);
-        self.panel_body(ui, 1, "Sensors", sensors_clicked, |app, ui| {
-            for (unit, title) in GRAPHS {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(title);
-                    let mut sensors: Vec<_> = app
-                        .metrics
-                        .iter_mut()
-                        .filter(|m| m.available() && m.descriptor.unit == unit && !is_core(m))
-                        .collect();
-                    sensors.sort_by(|a, b| display_order(a).cmp(&display_order(b)));
-                    for m in sensors {
-                        dot(ui, m.color);
-                        ui.checkbox(&mut m.visible, &m.name)
-                            .on_hover_text(&m.descriptor.display_name);
-                    }
-                    if unit == Unit::Hertz {
-                        ui.checkbox(&mut app.prefs.effective, "Effective VRAM clock (×2)");
-                    }
-                });
+        for (i, title) in [
+            "Display - Configuration",
+            "Sensors - Configuration",
+            "CPU cores - Configuration",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if i == 2 && cores.is_empty() {
+                break;
             }
-        });
-        if cores.is_empty() {
-            return;
-        }
-        let top = ui.cursor().top();
-        let cores_clicked = section_header(ui, "CPU cores", self.prefs.panels[2]);
-        if sensors_clicked {
-            ui.scroll_to_rect(
-                egui::Rect::from_min_max(egui::pos2(ui.min_rect().left(), top), ui.cursor().min),
-                None,
-            );
-        }
-        self.panel_body(ui, 2, "CPU cores", cores_clicked, |app, ui| {
-            if cores_clicked {
-                ui.scroll_to_rect(
-                    egui::Rect::from_min_size(ui.cursor().min, egui::vec2(1., app.prefs.font * 4.)),
-                    None,
-                );
+            if !self.prefs.panels[i] {
+                pending.push((GRAPHS.len() + i, title.into()));
+                continue;
             }
-            ui.horizontal_wrapped(|ui| {
-                for (col, label) in ["Temperatures", "Frequencies"].iter().enumerate() {
-                    ui.label(*label);
-                    for (button, state) in [("All", true), ("None", false)] {
-                        if ui.button(button).clicked() {
-                            for i in cores.values().filter_map(|row| row[col]) {
-                                app.metrics[i].visible = state;
-                            }
+            self.collapsed(ui, pending);
+            if section_header(ui, title, true) {
+                self.prefs.panels[i] = false;
+                self.font_fit = Some(1);
+                ui.ctx().request_repaint();
+            }
+            let app = &mut *self;
+            ui.push_id(title, |ui| match i {
+                0 => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::Slider::new(&mut app.prefs.window, 30.0..=900.0)
+                                .text("Window (s)"),
+                        );
+                        ui.checkbox(&mut app.prefs.linked, "Link time axes");
+                        ui.add(
+                            egui::Slider::new(&mut app.draft_font, 10.0..=40.0).text("Font size"),
+                        );
+                        if !ui.input(|i| i.pointer.primary_down()) {
+                            app.prefs.font = app.draft_font;
                         }
-                    }
+                        ui.add(
+                            egui::Slider::new(&mut app.prefs.line_width, 0.5..=5.)
+                                .step_by(0.25)
+                                .text("Line width"),
+                        );
+                        ui.label("Text color");
+                        ui.color_edit_button_srgb(&mut app.prefs.color);
+                    });
                 }
-            });
-            let cols = ((ui.available_width() / (app.prefs.font * 18.).max(400.)) as usize)
-                .clamp(1, cores.len());
-            let rows = cores.into_iter().collect::<Vec<_>>();
-            let per_column = rows.len().div_ceil(cols);
-            ui.columns(cols, |columns| {
-                for (i, chunk) in rows.chunks(per_column).enumerate() {
-                    egui::Grid::new(("cores", i))
-                        .striped(true)
-                        .show(&mut columns[i], |ui| {
-                            ui.label("");
-                            ui.label("Core");
-                            ui.label("Temp (°C)");
-                            ui.label("Clock (GHz)");
-                            ui.end_row();
-                            for (name, indices) in chunk {
-                                dot(ui, color(name));
-                                ui.label(name);
-                                for index in indices {
-                                    if let Some(index) = index {
-                                        let m = &mut app.metrics[*index];
-                                        ui.checkbox(&mut m.visible, "").on_hover_text(format!(
-                                            "{} · {}",
-                                            m.descriptor.display_name, m.descriptor.entity_id
-                                        ));
+                1 => {
+                    for i in DISPLAY_ORDER {
+                        let (unit, title) = GRAPHS[i];
+                        if matches!(unit, Unit::Bandwidth | Unit::Pressure | Unit::Watts)
+                            && !app
+                                .metrics
+                                .iter()
+                                .any(|m| m.available() && m.descriptor.unit == unit)
+                        {
+                            continue;
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(title);
+                            let mut sensors: Vec<_> = app
+                                .metrics
+                                .iter_mut()
+                                .filter(|m| {
+                                    m.available() && m.descriptor.unit == unit && !is_core(m)
+                                })
+                                .collect();
+                            sensors.sort_by(|a, b| display_order(a).cmp(&display_order(b)));
+                            for m in sensors {
+                                dot(ui, m.color);
+                                ui.checkbox(&mut m.visible, &m.name).on_hover_text(
+                                    if m.descriptor.provider == "nvml" {
+                                        &m.descriptor.source_semantics
                                     } else {
-                                        ui.label("—");
-                                    }
-                                }
-                                ui.end_row();
+                                        &m.descriptor.display_name
+                                    },
+                                );
+                            }
+                            if unit == Unit::Pressure {
+                                app.monitor.numbers(ui, &mut app.prefs.diagnostics);
+                            }
+                            if unit == Unit::Hertz {
+                                ui.checkbox(&mut app.prefs.effective, "Effective VRAM clock (×2)");
                             }
                         });
+                    }
+                }
+                _ => {
+                    ui.horizontal_wrapped(|ui| {
+                        for (col, label) in ["Temperatures", "Frequencies"].iter().enumerate() {
+                            ui.label(*label);
+                            for (button, state) in [("All", true), ("None", false)] {
+                                if ui.button(button).clicked() {
+                                    for i in cores.values().filter_map(|row| row[col]) {
+                                        app.metrics[i].visible = state;
+                                    }
+                                }
+                            }
+                        }
+                    });
+                    let cols = ((ui.available_width() / (app.prefs.font * 18.).max(400.)) as usize)
+                        .clamp(1, cores.len());
+                    let rows = std::mem::take(&mut cores).into_iter().collect::<Vec<_>>();
+                    let per_column = rows.len().div_ceil(cols);
+                    ui.columns(cols, |columns| {
+                        for (i, chunk) in rows.chunks(per_column).enumerate() {
+                            egui::Grid::new(("cores", i)).striped(true).show(
+                                &mut columns[i],
+                                |ui| {
+                                    ui.label("");
+                                    ui.label("Core");
+                                    ui.label("Temp (°C)");
+                                    ui.label("Clock (GHz)");
+                                    ui.end_row();
+                                    for (name, indices) in chunk {
+                                        dot(ui, color(name));
+                                        ui.label(name);
+                                        for index in indices {
+                                            if let Some(index) = index {
+                                                let m = &mut app.metrics[*index];
+                                                ui.checkbox(&mut m.visible, "").on_hover_text(
+                                                    format!(
+                                                        "{} · {}",
+                                                        m.descriptor.display_name,
+                                                        m.descriptor.entity_id
+                                                    ),
+                                                );
+                                            } else {
+                                                ui.label("—");
+                                            }
+                                        }
+                                        ui.end_row();
+                                    }
+                                },
+                            );
+                        }
+                    });
                 }
             });
-        });
-    }
-
-    fn panel(
-        &mut self,
-        ui: &mut egui::Ui,
-        index: usize,
-        title: &str,
-        body: impl FnOnce(&mut Self, &mut egui::Ui),
-    ) {
-        let clicked = section_header(ui, title, self.prefs.panels[index]);
-        self.panel_body(ui, index, title, clicked, body);
-    }
-
-    fn panel_body(
-        &mut self,
-        ui: &mut egui::Ui,
-        index: usize,
-        title: &str,
-        clicked: bool,
-        body: impl FnOnce(&mut Self, &mut egui::Ui),
-    ) {
-        if clicked {
-            self.prefs.panels[index] = !self.prefs.panels[index];
         }
-        let open = self.prefs.panels[index];
-        if open {
-            let start = ui.cursor().top();
-            ui.push_id(title, |ui| body(self, ui));
-            self.panel_heights[index] = ui.cursor().top() - start;
-        }
-        if clicked {
-            let h = self.panel_heights[index];
-            resize_by(ui, &mut self.fold_request, if open { h } else { -h });
-        }
+        self.collapsed(ui, pending);
     }
 
     fn style(&mut self, ctx: &egui::Context) {
@@ -929,30 +1189,27 @@ impl App {
         }
         self.style(ctx);
         if self.last_tick.elapsed() >= self.sample_period {
-            let [_, temperatures, frequencies] = self.prefs.open;
-            self.collector.set_demand(Demand {
-                utilization: true, // The status bar also consumes these readings.
-                temperatures,
-                frequencies,
-            });
             self.last_tick = Instant::now();
             self.sample();
         }
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            self.header(ui);
+        egui::TopBottomPanel::top("live_status")
+            .frame(
+                egui::Frame::none()
+                    .fill(Color32::from_gray(24))
+                    .inner_margin(egui::Margin::symmetric(8., 2.)),
+            )
+            .show(ctx, |ui| self.status(ui));
+        egui::CentralPanel::default().show(ctx, |ui| {
             if let Some(error) = &self.collection_error {
                 ui.label(error);
             }
-        });
-        egui::CentralPanel::default().show(ctx, |ui| {
             let viewport = ui.available_height();
             let scroll = egui::ScrollArea::vertical()
                 .auto_shrink([false; 2])
                 .show(ui, |ui| {
                     self.graphs(ui, viewport);
-                    ui.separator();
-                    self.settings(ui);
                 });
+            self.overflow = (scroll.content_size.y - viewport).max(0.);
             // On launch or font release, let wrapped rows settle, then fit the
             // actual contents. Never carry unused space into the next layout.
             if self.startup_checks.front().is_some_and(|t| now >= *t) {
@@ -1086,9 +1343,10 @@ mod tests {
             (1866., 2038., 17.5),
         ] {
             app.prefs.font = font;
+            app.prefs.panels[0] = true;
             app.draft_font = font;
-            for mask in 0..8 {
-                app.prefs.open = [mask & 1 != 0, mask & 2 != 0, mask & 4 != 0];
+            for mask in [0, 1, 2, 4, 7, 8, 16, 32, 63] {
+                app.prefs.open = std::array::from_fn(|i| mask & (1 << i) != 0);
                 for frame in 0..16 {
                     let input = egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(
@@ -1119,12 +1377,15 @@ mod tests {
 fn fold_preserves_plot_height_across_delayed_window_events() {
     let ctx = egui::Context::default();
     let mut app = App::new(902, 1., Preferences::default());
-    let mut frame = |height: f32, press: Option<bool>| {
-        let pos = egui::pos2(24., 20.);
+    app.prefs.plot_height = 220.;
+    app.style(&ctx);
+    app.font_fit = None;
+    let mut pos = egui::Pos2::ZERO;
+    let mut frame = |height, press: Option<bool>| {
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(1200., height),
+                egui::vec2(1400., height),
             )),
             ..Default::default()
         };
@@ -1137,28 +1398,39 @@ fn fold_preserves_plot_height_across_delayed_window_events() {
                 modifiers: Default::default(),
             });
         }
-        let output = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| app.graphs(ui, height));
-        });
-        let requested = output.viewport_output[&egui::ViewportId::ROOT]
+        let out = ctx.run(input, |ctx| app.render(ctx));
+        for item in out.shapes {
+            if let egui::Shape::Text(t) = item.shape {
+                if t.galley.text() == GRAPHS[0].1 {
+                    pos = t.pos + egui::vec2(4., 4.);
+                }
+            }
+        }
+        let target = out.viewport_output[&egui::ViewportId::ROOT]
             .commands
             .iter()
-            .find_map(|cmd| match cmd {
-                egui::ViewportCommand::InnerSize(s) => Some(s.y),
-                _ => None,
+            .find_map(|c| {
+                if let egui::ViewportCommand::InnerSize(s) = c {
+                    Some(s.y)
+                } else {
+                    None
+                }
             });
-        (app.prefs.plot_height, requested)
+        (app.prefs.plot_height, target, app.prefs.open[0])
     };
-    let initial = frame(1100., None).0;
-    frame(1100., Some(true));
-    let folded = frame(1100., Some(false)).1.unwrap();
-    assert_eq!(folded, 1100. - initial - ctx.style().spacing.item_spacing.y);
-    frame(1100., None);
-    assert_eq!(frame(folded, None).0, initial);
+    frame(800., None);
+    frame(800., Some(true));
+    assert!(!frame(800., Some(false)).2);
+    let folded = frame(800., None).1.unwrap();
+    assert!(folded < 800.);
+    frame(800., None);
+    assert_eq!(frame(folded, None).0, 220.);
     frame(folded, Some(true));
-    assert_eq!(frame(folded, Some(false)).1, Some(1100.));
-    assert_eq!(frame(1100., None).0, initial);
-    assert_eq!(frame(1160., None).0, initial + 20.);
+    assert!(frame(folded, Some(false)).2);
+    let expanded = frame(folded, None).1.unwrap();
+    assert!(expanded > folded);
+    assert_eq!(frame(expanded, None).0, 220.);
+    assert_eq!(frame(expanded + 60., None).0, 240.);
 }
 
 #[test]
@@ -1170,7 +1442,7 @@ fn utilization_ticks_at_large_font() {
         Preferences {
             font: 22.,
             plot_height: 350.,
-            open: [true, false, false],
+            open: [true, false, false, false, false, false],
             ..Default::default()
         },
     );
@@ -1207,48 +1479,15 @@ fn utilization_ticks_at_large_font() {
 }
 
 #[test]
-fn sensor_panel_requests_its_measured_height() {
+fn status_row_keeps_native_title() {
     let ctx = egui::Context::default();
     let mut app = App::new(902, 1., Preferences::default());
-    let mut frame = |height, press: Option<bool>| {
-        let mut input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1200., height),
-            )),
-            ..Default::default()
-        };
-        if let Some(pressed) = press {
-            let pos = egui::pos2(24., 20.);
-            input.events.push(egui::Event::PointerMoved(pos));
-            input.events.push(egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: Default::default(),
-            });
-        }
-        let out = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                app.panel(ui, 1, "Sensors", |_, ui| {
-                    ui.allocate_space(egui::vec2(300., 90.));
-                })
-            });
-        });
-        out.viewport_output[&egui::ViewportId::ROOT]
-            .commands
-            .iter()
-            .find_map(|cmd| match cmd {
-                egui::ViewportCommand::InnerSize(s) => Some(s.y),
-                _ => None,
-            })
-    };
-    frame(900., None);
-    frame(900., Some(true));
-    let folded = frame(900., Some(false)).unwrap();
-    assert_eq!(folded, 810. - ctx.style().spacing.item_spacing.y);
-    frame(folded, Some(true));
-    assert_eq!(frame(folded, Some(false)), Some(900.));
+    let out = ctx.run(Default::default(), |ctx| app.render(ctx));
+    assert!(!out.viewport_output[&egui::ViewportId::ROOT].commands.iter().any(|c|matches!(c,egui::ViewportCommand::Title(t) if t.contains("Uptime") && t.contains("VRAM"))));
+    assert!(out
+        .shapes
+        .iter()
+        .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("Uptime"))));
 }
 
 #[test]
@@ -1289,7 +1528,11 @@ fn status_line_preserves_primary_readings_at_large_font() {
                         && line.contains("VRAM:")
                 );
                 if width > 1000. && pt == 22. {
-                    assert!(line.contains("2026") && line.contains("Samples:"));
+                    assert!(
+                        !line.contains("2026")
+                            && line.contains("Uptime ")
+                            && !line.contains("Samples")
+                    );
                 }
                 let font = egui::TextStyle::Body.resolve(ui.style());
                 assert!(
@@ -1320,6 +1563,7 @@ fn font_change_resizes_once_in_each_direction() {
     let mut h = 1945.;
     let mut fitted = None;
     for font in [19.5, 40., 19.5, 40., 19.5] {
+        app.prefs.panels[0] = true;
         app.draft_font = font;
         let mut requests = vec![];
         for _ in 0..8 {
@@ -1491,7 +1735,7 @@ fn sensor_order_and_core_toggle_survive_wrapping() {
             });
         }
         let out = ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| app.settings(ui));
+            egui::CentralPanel::default().show(ctx, |ui| app.settings(ui, &mut vec![]));
         });
         let mut labels = Vec::new();
         let mut core = None;
@@ -1499,8 +1743,8 @@ fn sensor_order_and_core_toggle_survive_wrapping() {
         for item in out.shapes {
             if let egui::Shape::Text(t) = item.shape {
                 match t.galley.text() {
-                    "CPU cores" => core = Some(t.pos),
-                    "Sensors" => sensors = Some(t.pos),
+                    "CPU cores - Configuration" => core = Some(t.pos),
+                    "Sensors - Configuration" => sensors = Some(t.pos),
                     s @ ("CPU" | "ACPI thermal zone" | "GPU" | "Ethernet") => {
                         labels.push(s.to_string())
                     }
@@ -1528,5 +1772,230 @@ fn sensor_order_and_core_toggle_survive_wrapping() {
         frame(Some((pos, true)));
         assert_eq!(frame(Some((pos, false))).3, expected);
         core = frame(None).0;
+    }
+}
+
+#[test]
+fn phase_one_settings_migrate_and_round_trip() {
+    let old: Preferences =
+        ron::from_str("(open:(false,true,true),font:24.0,selected:{\"cpu.frequency:1\":true})")
+            .unwrap();
+    assert_eq!(old.open, [false, true, true, false, false, true]);
+    let new: Preferences = ron::from_str(&ron::to_string(&old).unwrap()).unwrap();
+    assert_eq!(new.open, old.open);
+    assert_eq!(new.font, 24.);
+    assert!(new.selected["cpu.frequency:1"]);
+    assert_eq!(
+        Preferences::default().open,
+        [true, true, true, false, false, false]
+    );
+}
+
+#[test]
+fn reverse_resize_consumes_scroll_before_expanding_graphs() {
+    let ctx = egui::Context::default();
+    let mut app = App::new(902, 1., Preferences::default());
+    assert_eq!(app.prefs.panels, [false; 3]);
+    app.style(&ctx);
+    app.font_fit = None;
+    app.prefs.plot_height = 240.;
+    let mut frame = |h| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1250., h),
+            )),
+            ..Default::default()
+        };
+        app.last_tick = Instant::now();
+        let _ = ctx.run(input, |ctx| app.render(ctx));
+        (app.prefs.plot_height, app.overflow)
+    };
+    frame(950.);
+    let (min, hidden) = frame(240.);
+    assert!(hidden > 80.);
+    let (same, less) = frame(310.);
+    assert_eq!(min, same);
+    assert!((hidden - less - 70.).abs() < 2.);
+    let (grown, rest) = frame(950.);
+    assert!(grown > min && rest < 2., "{grown} {rest}");
+    frame(240.);
+    assert!((frame(950.).0 - grown).abs() < 2.);
+}
+
+#[test]
+fn respect_screen_and_frame() {
+    let ctx = egui::Context::default();
+    let mut input = egui::RawInput::default();
+    let rect = |h| egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200., h));
+    input.screen_rect = Some(rect(750.));
+    let v = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+    v.inner_rect = Some(rect(750.));
+    v.outer_rect = Some(rect(780.));
+    v.monitor_size = Some(egui::vec2(1280., 900.));
+    let mut request = None;
+    let _ = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| resize_by(ui, &mut request, 300.));
+    });
+    assert_eq!(request.unwrap().1, 870.);
+}
+
+#[test]
+fn primary_before_disk_in_legend_and_controls() {
+    let mut app = App::new(902, 1., Preferences::default());
+    tests::add_cores(&mut app);
+    let mut rows: Vec<_> = app.metrics.iter_mut().take(5).collect();
+    for (m, name) in rows
+        .iter_mut()
+        .zip(["SSD - NVMe", "VRAM", "GPU", "RAM", "CPU"])
+    {
+        m.name = name.into();
+        m.descriptor.metric_id = if name.starts_with("SSD") {
+            "disk.busy.nvme0n1"
+        } else {
+            "metric"
+        }
+        .into();
+    }
+    rows.sort_by(|a, b| display_order(a).cmp(&display_order(b)));
+    assert_eq!(
+        rows.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+        ["CPU", "GPU", "RAM", "VRAM", "SSD - NVMe"]
+    );
+}
+
+#[test]
+fn uptime_boundaries() {
+    for (seconds, expected) in [
+        (53, "53s"),
+        (60, "60s / 1m 0s"),
+        (63, "63s / 1m 3s"),
+        (3600, "3600s / 1h 0m 0s"),
+        (3673, "3673s / 1h 1m 13s"),
+        (86463, "86463s / 1d 0h 1m 3s"),
+    ] {
+        assert_eq!(uptime(seconds), format!("Uptime {expected}"));
+    }
+}
+
+#[test]
+fn wide_configuration_row_and_graph_order() {
+    let ctx = egui::Context::default();
+    let mut app = App::new(902, 1., Preferences::default());
+    tests::add_cores(&mut app);
+    let out = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1800., 900.),
+            )),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| app.settings(ui, &mut vec![]));
+        },
+    );
+    let pos: Vec<_> = out
+        .shapes
+        .into_iter()
+        .filter_map(|s| match s.shape {
+            egui::Shape::Text(t) if t.galley.text().ends_with(" - Configuration") => Some(t.pos),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pos.len(), 3);
+    assert!(pos.windows(2).all(|p| p[0].x < p[1].x && p[0].y == p[1].y));
+    assert_eq!(
+        DISPLAY_ORDER.map(|i| GRAPHS[i].0)[..3],
+        [Unit::Percent, Unit::Celsius, Unit::Bandwidth]
+    );
+}
+
+#[test]
+fn line_width_migrates_and_persists() {
+    let mut prefs: Preferences =
+        ron::from_str("(open:(true,false,true,false,false,false))").unwrap();
+    assert_eq!(prefs.line_width, 1.5);
+    prefs.line_width = 3.25;
+    let saved: Preferences = ron::from_str(&ron::to_string(&prefs).unwrap()).unwrap();
+    assert_eq!(saved.line_width, 3.25);
+    assert!(saved.open[DISPLAY_ORDER[1]]);
+    assert!(!saved.open[DISPLAY_ORDER[2]]);
+}
+
+#[test]
+fn collapsed_graphs_flow_into_settings_and_split_at_open_panels() {
+    let ctx = egui::Context::default();
+    let mut app = App::new(902, 1., Preferences::default());
+    tests::add_cores(&mut app);
+    app.prefs.plot_height = 165.;
+    let mut layout = |width, open| {
+        app.prefs.panels[0] = open;
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 1300.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| app.graphs(ui, 1300.));
+            },
+        );
+        let mut positions = BTreeMap::new();
+        for item in output.shapes {
+            if let egui::Shape::Text(t) = item.shape {
+                positions.insert(t.galley.text().to_owned(), t.pos);
+            }
+        }
+        positions
+    };
+    let p = layout(2000., false);
+    let first = GRAPHS[3].1;
+    let last = "CPU cores - Configuration";
+    assert_eq!(p[first].y, p[last].y);
+    assert!(p[first].x < p[last].x);
+    let p = layout(520., false);
+    assert!(p[first].y < p[last].y);
+    let p = layout(2000., true);
+    assert!(p[first].y < p["Display - Configuration"].y);
+    assert!(p["Display - Configuration"].y < p["Line width"].y);
+    assert!(p["Line width"].y < p["Sensors - Configuration"].y);
+}
+
+#[test]
+fn scrolling_ruler_keeps_grid_phase() {
+    assert_eq!(
+        ruler_cells(9.5, 21., 10.).collect::<Vec<_>>(),
+        vec![(0, 9.5, 10.), (1, 10., 20.), (2, 20., 21.)]
+    );
+    assert_eq!(ruler_cells(10., 20., 10.).count(), 1);
+    assert_eq!(ruler_cells(10., 20., 0.).count(), 0);
+}
+
+#[test]
+fn ruler_follows_grid_on_linked_plots() {
+    let ctx = egui::Context::default();
+    let mut app = App::new(902, 1., Preferences::default());
+    app.prefs.plot_height = 200.;
+    for (window, expected) in [(60., 1.), (900., 10.)] {
+        app.prefs.window = window;
+        for _ in 0..2 {
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280., 930.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.graphs(ui, 930.));
+                },
+            );
+            let bars=out.shapes.iter().filter(|s|matches!(&s.shape,egui::Shape::Rect(r) if r.fill==Color32::from_gray(157) && r.rect.height()==3.)).count();
+            assert_eq!(bars, (window / expected) as usize);
+        }
     }
 }

@@ -2,14 +2,14 @@ mod native;
 mod nvidia;
 
 pub use native::NativeProvider;
-pub use nvidia::{NvidiaInitializer, NvidiaProvider, NvidiaSource};
+pub use nvidia::{gpu_mask, NvidiaInitializer, NvidiaProvider, NvidiaSource};
 
 use crate::model::{
     Capability, EntityKind, MetricDescriptor, MetricSample, MetricValue, ObservationWindow,
     ProviderOutput, TemporalSemantics, Timestamp, Unavailable, Unit, ValueKind,
 };
 
-fn descriptor(
+pub fn descriptor(
     metric_id: &str,
     entity_id: &str,
     entity_kind: EntityKind,
@@ -56,4 +56,15 @@ fn emit(
         value,
     });
     output.descriptors.push(descriptor);
+}
+
+/// One-way PCIe bytes/s after encoding, before packet overhead.
+pub fn pcie(gen: u32, width: u32) -> Option<f64> {
+    let lane = match gen {
+        1 => 250e6,
+        2 => 500e6,
+        3..=5 => 1e9 * 128. / 130. * (1u32 << (gen - 3)) as f64,
+        _ => return None,
+    };
+    (width > 0).then_some(lane * f64::from(width))
 }

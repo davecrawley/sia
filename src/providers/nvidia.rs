@@ -57,7 +57,12 @@ impl Provider for NvidiaProvider {
     }
 
     fn collect(&mut self, now: &Timestamp, _previous: Option<&Timestamp>) -> ProviderOutput {
-        if !self.demand.utilization && !self.demand.temperatures && !self.demand.frequencies {
+        if !self.demand.utilization
+            && !self.demand.temperatures
+            && !self.demand.frequencies
+            && !self.demand.power
+            && !self.demand.bandwidth
+        {
             return ProviderOutput::default();
         }
         let retry = self
@@ -76,7 +81,6 @@ impl Provider for NvidiaProvider {
         }
         if let Some(source) = &mut self.source {
             let mut descriptors = source.descriptors();
-            descriptors.retain(|d| self.demand.includes(d.unit));
             let samples = source.read_selected(now, self.demand);
             for descriptor in &mut descriptors {
                 if let Some(sample) = samples.iter().find(|sample| {
@@ -106,8 +110,41 @@ impl Provider for NvidiaProvider {
     }
 }
 
+pub fn gpu_mask(id: &str) -> u16 {
+    match id {
+        "gpu.vram.activity" => 1,
+        "gpu.tx" => 2,
+        "gpu.rx" => 4,
+        "gpu.power" => 8,
+        "gpu.temperature" => 16,
+        "gpu.clock.sm" => 32,
+        "gpu.clock.memory" => 64,
+        "gpu.clock.video" => 128,
+        "gpu.clock.graphics" => 256,
+        _ => 0,
+    }
+}
 fn descriptors(entity_id: &str) -> Vec<MetricDescriptor> {
     let metrics = [
+        (
+            "gpu.vram.activity",
+            "VRAM activity (proxy)",
+            Unit::Bandwidth,
+            "NVML memory activity time, not bytes/s",
+        ),
+        (
+            "gpu.tx",
+            "PCIe TX",
+            Unit::Bandwidth,
+            "GPU transmit, NVML short sampling window",
+        ),
+        (
+            "gpu.rx",
+            "PCIe RX",
+            Unit::Bandwidth,
+            "GPU receive, NVML short sampling window",
+        ),
+        ("gpu.power", "GPU", Unit::Watts, "NVML device watts"),
         (
             "gpu.utilization",
             "GPU %",
@@ -249,14 +286,59 @@ mod nvml {
                 }
             });
             let mut output = ProviderOutput::default();
+            let mut rates = None;
+            let mut limit = None;
             for descriptor in self
                 .descriptors()
                 .into_iter()
                 .filter(|d| demand.includes(d.unit))
             {
+                let id = descriptor.metric_id.as_str();
+                if demand.skip_gpu & gpu_mask(id) != 0 {
+                    continue;
+                }
                 let value = match &device {
                     Err(reason) => Err(reason.clone()),
-                    Ok(device) => read_metric(device, &descriptor.metric_id),
+                    Ok(device) => match id {
+                        "gpu.utilization" | "gpu.vram.activity" => rates
+                            .get_or_insert_with(|| device.utilization_rates().map_err(unavailable))
+                            .as_ref()
+                            .map(|r| {
+                                MetricValue::Float(f64::from(if id == "gpu.utilization" {
+                                    r.gpu
+                                } else {
+                                    r.memory
+                                }))
+                            })
+                            .map_err(Clone::clone),
+                        "gpu.power" => device
+                            .power_usage()
+                            .map(|mw| MetricValue::Float(mw as f64 / 1000.))
+                            .map_err(unavailable),
+                        "gpu.tx" | "gpu.rx" => {
+                            use nvml_wrapper::enum_wrappers::device::PcieUtilCounter;
+                            let cap = limit.get_or_insert_with(|| {
+                                crate::providers::pcie(
+                                    device.max_pcie_link_gen().ok()?,
+                                    device.max_pcie_link_width().ok()?,
+                                )
+                            });
+                            match cap {
+                                Some(cap) => device
+                                    .pcie_throughput(if id == "gpu.tx" {
+                                        PcieUtilCounter::Send
+                                    } else {
+                                        PcieUtilCounter::Receive
+                                    })
+                                    .map(|kb| {
+                                        MetricValue::Float(f64::from(kb) * 1024. * 100. / *cap)
+                                    })
+                                    .map_err(unavailable),
+                                None => Err(Unavailable::temporary("Unknown PCIe capacity")),
+                            }
+                        }
+                        _ => read_metric(device, id),
+                    },
                 };
                 emit(&mut output, descriptor, now, None, value);
             }
@@ -266,7 +348,6 @@ mod nvml {
 
     fn read_metric(device: &Device<'_>, id: &str) -> Result<MetricValue, Unavailable> {
         let value = match id {
-            "gpu.utilization" => f64::from(device.utilization_rates().map_err(unavailable)?.gpu),
             "gpu.memory.occupancy" => {
                 let memory = device.memory_info().map_err(unavailable)?;
                 if memory.total == 0 {
