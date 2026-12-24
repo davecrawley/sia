@@ -6,6 +6,7 @@ use std::{
     time::Instant,
 };
 mod perf;
+pub mod ram;
 
 pub struct Row {
     pub id: String,
@@ -54,7 +55,7 @@ impl Poll<'_> {
 fn read(path: impl AsRef<Path>) -> Option<String> {
     Some(fs::read_to_string(path).ok()?.trim().into())
 }
-fn capacity(key: &str) -> Option<f64> {
+pub(super) fn capacity(key: &str) -> Option<f64> {
     let n = std::env::var(format!("SIA_{}_MBPS", key.to_ascii_uppercase()))
         .ok()?
         .parse::<f64>()
@@ -360,11 +361,19 @@ impl Monitor {
         if self.alarm.as_ref().and_then(read).as_deref() == Some("1") {
             self.status |= 1
         }
-        self.perf.poll(&mut p);
+        self.perf.poll(&mut p, self.package.is_empty());
         p.rows
+    }
+    pub fn has_ram_rate(&self) -> bool {
+        self.perf.mbps.is_some()
     }
     pub fn heading(&self, u: Unit, title: &str) -> String {
         let mut s = title.to_string();
+        if u == Unit::Bandwidth {
+            if let Some(rate) = self.perf.mbps {
+                s += &format!("   RAM {rate:.0} MB/s");
+            }
+        }
         for (unit, bit, label) in [
             (Unit::Watts, 1, "Undervoltage"),
             (Unit::Celsius, 8, "Thermal limit"),

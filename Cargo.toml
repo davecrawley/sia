@@ -2,6 +2,7 @@
 name = "sia"
 version = "0.0.1"
 edition = "2021"
+default-run = "sia"
 authors = ["David Crawley <dc@ubiquityrobotics.com>"]
 description = "System Information Analyzer - Live system/thermal/monitoring UI"
 license = "BSD 3 Clause"

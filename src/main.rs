@@ -101,6 +101,22 @@ struct ViewMetric {
     color: Color32,
 }
 
+// Keep two or more labelled ticks even for a flat trace. Choose the
+// interval from the available height, independently of egui's log grid.
+fn sensor_ticks(low: f64, high: f64, height: f32, font: f32) -> Vec<egui_plot::GridMark> {
+    let intervals = ((height / (1.6 * font)).floor() as usize).clamp(1, 12);
+    let first = (low / 10.).floor() * 10.;
+    let tens = ((high - first) / 10.).ceil().max(1.);
+    let step = (tens / intervals as f64).ceil();
+    let count = (tens / step).ceil() as usize;
+    (0..=count)
+        .map(|i| egui_plot::GridMark {
+            value: first + i as f64 * step * 10.,
+            step_size: step * 10.,
+        })
+        .collect()
+}
+
 fn ruler_cells(left: f64, right: f64, step: f64) -> impl Iterator<Item = (i64, f64, f64)> {
     let range = if step > 0. && step.is_finite() && (right - left) / step < 100000. {
         (left / step).floor() as i64..(right / step).ceil() as i64
@@ -395,6 +411,9 @@ impl PlotKey {
             }
             let fg = ui.visuals().text_color();
             if let Some(m) = visible.get(n) {
+                if m.descriptor.metric_id == "imc" {
+                    hit.clone().on_hover_text(&m.descriptor.display_name);
+                }
                 if hit.clicked() && !hidden_names.remove(&m.name) {
                     hidden_names.insert(m.name.clone());
                 }
@@ -820,6 +839,7 @@ impl App {
             };
             let mut heading = self.monitor.heading(unit, title);
             if matches!(unit, Unit::Bandwidth | Unit::Pressure | Unit::Watts)
+                && !(unit == Unit::Bandwidth && self.monitor.has_ram_rate())
                 && !lines().any(|m| m.series.last_y().is_some_and(f64::is_finite))
             {
                 heading.push_str("   — no readings");
@@ -840,13 +860,11 @@ impl App {
                 if !low.is_finite() {
                     (low, high) = (0., 1.);
                 }
-                let pad = ((high - low) * 0.1).max(if unit == Unit::Celsius { 2. } else { 0.05 });
-                low -= pad;
-                if matches!(unit, Unit::Hertz | Unit::Watts) {
-                    low = low.max(0.);
-                    high = high.max(0.1);
+                if unit == Unit::Hertz {
+                    let pad = ((high - low) * 0.1).max(0.05);
+                    low = (low - pad).max(0.);
+                    high = high.max(0.1) + pad;
                 }
-                high += pad;
             }
             let font = self.prefs.font;
             let separate = bottom != Some(i);
@@ -896,13 +914,31 @@ impl App {
                             }
                         })]);
             }
+            if matches!(unit, Unit::Celsius | Unit::Watts) {
+                // Reserve the bottom time axis and room for both end labels.
+                let marks = sensor_ticks(low, high, height - 3. * font, font);
+                let first = marks[0].value;
+                let last = marks[marks.len() - 1].value;
+                let margin =
+                    (last - first) * f64::from(0.5 * font / (height - 3. * font).max(font));
+                low = first - margin;
+                high = last + margin;
+                plot = plot
+                    .y_grid_spacer(move |_| marks.clone())
+                    .custom_y_axes(vec![AxisHints::new_y()
+                        .min_thickness(font * 1.65)
+                        .label_spacing(1.0..=2.0)
+                        .formatter(|m, _| format!("{:.0}", m.value))]);
+            }
             if self.prefs.linked {
                 if bottom != Some(i) {
                     plot = plot.show_axes([false, true]);
                 }
                 plot = plot.link_axis(egui::Id::new("time"), true, false);
             }
-            let mut entries = lines().collect::<Vec<_>>();
+            let mut entries = lines()
+                .filter(|m| m.descriptor.metric_id != "imc" || monitor::ram::peak().is_some())
+                .collect::<Vec<_>>();
             entries.sort_by_key(|m| display_order(m));
             // Keep contiguous core ranges together when both graphs use them.
             if share {
@@ -1996,6 +2032,85 @@ fn ruler_follows_grid_on_linked_plots() {
             );
             let bars=out.shapes.iter().filter(|s|matches!(&s.shape,egui::Shape::Rect(r) if r.fill==Color32::from_gray(157) && r.rect.height()==3.)).count();
             assert_eq!(bars, (window / expected) as usize);
+        }
+    }
+}
+
+#[test]
+fn sensor_grid_covers_range_and_limits_label_count() {
+    for (lo, hi) in [
+        (0., 0.),
+        (30., 30.),
+        (11., 11.1),
+        (-7., 12.),
+        (0., 245.),
+        (29.9, 30.1),
+    ] {
+        for height in [80., 200., 500.] {
+            let marks = sensor_ticks(lo, hi, height, 40.);
+            assert!(marks.len() >= 2 && marks.len() <= 1 + (height / 64.).floor() as usize);
+            assert!(marks[0].value <= lo && marks.last().unwrap().value >= hi);
+            assert!(marks.windows(2).all(|w| w[1].value - w[0].value >= 10.));
+        }
+    }
+}
+
+#[test]
+fn flat_sensor_scales_render_at_minimum_height() {
+    for (index, value, labels) in [
+        (2, 34., ["30", "40"]),
+        (4, 11., ["10", "20"]),
+        (4, 0., ["0", "10"]),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = App::new(
+            902,
+            1.,
+            Preferences {
+                font: 40.,
+                plot_height: 200.,
+                open: [false; 6],
+                ..Default::default()
+            },
+        );
+        app.prefs.open[index] = true;
+        tests::add_cores(&mut app);
+        app.metrics.truncate(1);
+        let m = &mut app.metrics[0];
+        m.descriptor.unit = GRAPHS[index].0;
+        m.name = "CPU".into();
+        m.visible = true;
+        for x in 0..3 {
+            m.series.push(x as f64, value);
+        }
+        app.style(&ctx);
+        for frame in 0..3 {
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1800., 1000.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| app.graphs(ui, 1000.));
+                },
+            );
+            if frame == 2 {
+                let ticks = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.pos.x < 75. => Some(t.galley.text()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert!(
+                    labels.iter().all(|v| ticks.contains(v)),
+                    "{labels:?} missing in {ticks:?}"
+                );
+            }
         }
     }
 }

@@ -126,7 +126,7 @@ impl<C: Clock> Collector<C> {
                 let source_valid = sample
                     .source_timestamp
                     .as_ref()
-                    .map(&compatible)
+                    .map(compatible)
                     .unwrap_or(true);
                 let window_valid = sample
                     .observation_window
