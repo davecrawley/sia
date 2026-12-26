@@ -1,3 +1,4 @@
+// Keep NVIDIA runtime dependencies optional on machines without a driver.
 use super::{descriptor, emit};
 use crate::collection::{Demand, Provider};
 use crate::model::{

@@ -1,3 +1,4 @@
+// Linux performance counters used by the standalone helper.
 //! Fixed system-wide events shared by the GUI and the optional helper.
 use std::{collections::BTreeMap, fs, io::Read, path::Path};
 pub type Values = [Option<f64>; 6];

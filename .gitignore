@@ -1,5 +1,1 @@
-target/
-**/target/
-snap/
-**/snap/
-*.txt
+/target/

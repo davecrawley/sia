@@ -48,6 +48,11 @@ pub fn peak() -> Option<&'static Peak> {
 // Only accept conventional desktop channel/slot names. A second DIMM
 // on an existing channel shares its bus. MT/s already includes both edges.
 fn detect(text: &str) -> Option<f64> {
+    let (_, speed, n) = layout(text)?;
+    Some(f64::from(speed) * 8e6 * n as f64)
+}
+pub fn layout(text: &str) -> Option<(u64, u32, usize)> {
+    let mut total = 0u64;
     let mut devices = BTreeMap::new();
     for line in text
         .lines()
@@ -79,6 +84,7 @@ fn detect(text: &str) -> Option<f64> {
             (None | Some("1"), Some(1..)) => (),
             _ => return None,
         }
+        total = total.checked_add(size?)?;
         let slot = d.get("LOCATOR")?.as_bytes();
         if !matches!(slot, [b'D', b'I', b'M', b'M', b'A' | b'B', b'1' | b'2'])
             || !slots.insert(slot)
@@ -101,7 +107,7 @@ fn detect(text: &str) -> Option<f64> {
             return None;
         }
     }
-    Some(f64::from(config?.1) * 8e6 * channels.len() as f64)
+    Some((total, config?.1, channels.len()))
 }
 
 #[cfg(test)]

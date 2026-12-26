@@ -1,13 +1,13 @@
 use std::time::Duration;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ClockIdentity {
     pub domain: String,
     pub boot_id: String,
     pub time_namespace_id: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Timestamp {
     pub identity: ClockIdentity,
     pub mono_ns: u64,
@@ -24,7 +24,7 @@ impl Timestamp {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ObservationWindow {
     pub start: Timestamp,
     pub end: Timestamp,
@@ -36,14 +36,14 @@ impl ObservationWindow {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnavailableKind {
     Unsupported,
     PermissionDenied,
     TemporarilyUnavailable,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Unavailable {
     pub kind: UnavailableKind,
     pub reason: String,
@@ -62,7 +62,7 @@ impl Unavailable {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum Capability {
     Available,
     Unsupported(String),
@@ -82,7 +82,7 @@ impl From<&Unavailable> for Capability {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntityKind {
     System,
     Cpu,
@@ -90,7 +90,7 @@ pub enum EntityKind {
     Sensor,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
     Bandwidth,
     Pressure,
@@ -103,7 +103,7 @@ pub enum Unit {
     State,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValueKind {
     Gauge,
     Counter,
@@ -111,7 +111,7 @@ pub enum ValueKind {
     State,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TemporalSemantics {
     PointSample,
     IntervalAverage,
@@ -120,7 +120,7 @@ pub enum TemporalSemantics {
     VendorSampled,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct MetricDescriptor {
     pub metric_id: String,
     pub entity_id: String,
@@ -138,7 +138,7 @@ pub struct MetricDescriptor {
     pub capability: Capability,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub enum MetricValue {
     Float(f64),
     Signed(i64),

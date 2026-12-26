@@ -1,3 +1,4 @@
+// Turn provider readings into timestamped samples using an injectable clock.
 use crate::clock::Clock;
 use crate::model::{CollectionBatch, ProviderOutput, Timestamp};
 use std::{fmt, io};

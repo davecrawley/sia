@@ -1,0 +1,49 @@
+use super::Unit;
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub(super) struct Summary {
+    pub limits: u8,
+    pub status: u32,
+    pub mbps: Option<f64>,
+    pub ram_known: bool,
+    pub values: [Option<f64>; 2],
+}
+impl Summary {
+    pub fn has_ram_rate(&self) -> bool {
+        self.mbps.is_some()
+    }
+    pub fn heading(&self, u: Unit, title: &str) -> String {
+        let mut s = title.to_string();
+        if u == Unit::Bandwidth {
+            if let Some(rate) = self.mbps {
+                s += &format!("   RAM {rate:.0} MB/s");
+            }
+        }
+        for (unit, bit, label) in [
+            (Unit::Watts, 1, "Undervoltage"),
+            (Unit::Celsius, 8, "Thermal limit"),
+            (Unit::Hertz, 2, "Clock capped"),
+            (Unit::Hertz, 4, "Throttled"),
+        ] {
+            if u == unit {
+                if self.status & bit != 0 {
+                    s += &format!("  ! {label} now")
+                } else if self.status & (bit << 16) != 0 {
+                    s += &format!("  {label} earlier")
+                }
+            }
+        }
+        s
+    }
+    pub(super) fn numbers(&self, ui: &mut egui::Ui, enabled: &mut [bool; 2]) {
+        for (i, key) in ["IPC", "Cache MPKI"].iter().enumerate() {
+            ui.checkbox(&mut enabled[i], *key);
+            if enabled[i] {
+                ui.label(
+                    self.values[i]
+                        .map(|v| format!("{v:.2}"))
+                        .unwrap_or_else(|| "—".into()),
+                );
+            }
+        }
+    }
+}

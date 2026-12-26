@@ -28,9 +28,15 @@ impl Clock for NativeClock {
         let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?
             .trim()
             .to_owned();
-        let time_namespace_id = std::fs::read_link("/proc/self/ns/time")?
-            .to_string_lossy()
-            .into_owned();
+        // Older kernels and some containers expose no time namespace link.
+        // Fall back only for ENOENT and keep the identity process-local.
+        let time_namespace_id = match std::fs::read_link("/proc/self/ns/time") {
+            Ok(path) => path.to_string_lossy().into_owned(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                format!("process-local:{}", std::process::id())
+            }
+            Err(e) => return Err(e),
+        };
         let mut value = Timespec {
             tv_sec: 0,
             tv_nsec: 0,

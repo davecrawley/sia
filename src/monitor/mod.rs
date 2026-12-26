@@ -1,4 +1,5 @@
-use super::{Preferences, Unit, ViewMetric, GRAPHS};
+// Host-only metrics outside the basic providers, including storage and Linux pressure counters.
+use super::{source::Sensor, Preferences, Unit, GRAPHS};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -19,7 +20,7 @@ pub struct Row {
 struct Poll<'a> {
     prefs: &'a Preferences,
     hidden: &'a BTreeSet<String>,
-    metrics: &'a [ViewMetric],
+    metrics: &'a [Sensor],
     rows: Vec<Row>,
 }
 impl Poll<'_> {
@@ -275,7 +276,7 @@ impl Monitor {
         &mut self,
         prefs: &Preferences,
         hidden: &BTreeSet<String>,
-        metrics: &[ViewMetric],
+        metrics: &[Sensor],
         reset: bool,
     ) -> Vec<Row> {
         if reset {
@@ -364,34 +365,14 @@ impl Monitor {
         self.perf.poll(&mut p, self.package.is_empty());
         p.rows
     }
-    pub fn has_ram_rate(&self) -> bool {
-        self.perf.mbps.is_some()
-    }
-    pub fn heading(&self, u: Unit, title: &str) -> String {
-        let mut s = title.to_string();
-        if u == Unit::Bandwidth {
-            if let Some(rate) = self.perf.mbps {
-                s += &format!("   RAM {rate:.0} MB/s");
-            }
+    pub fn summary(&self) -> super::Summary {
+        super::Summary {
+            limits: 0,
+            status: self.status,
+            mbps: self.perf.mbps,
+            ram_known: ram::peak().is_some(),
+            values: self.perf.values,
         }
-        for (unit, bit, label) in [
-            (Unit::Watts, 1, "Undervoltage"),
-            (Unit::Celsius, 8, "Thermal limit"),
-            (Unit::Hertz, 2, "Clock capped"),
-            (Unit::Hertz, 4, "Throttled"),
-        ] {
-            if u == unit {
-                if self.status & bit != 0 {
-                    s += &format!("  ! {label} now")
-                } else if self.status & (bit << 16) != 0 {
-                    s += &format!("  {label} earlier")
-                }
-            }
-        }
-        s
-    }
-    pub fn numbers(&self, ui: &mut egui::Ui, enabled: &mut [bool; 2]) {
-        self.perf.numbers(ui, enabled)
     }
 }
 fn dirs(path: &str) -> impl Iterator<Item = PathBuf> {
@@ -452,6 +433,7 @@ mod tests {
         assert_eq!(p.rows.len(), 1);
         hidden.insert("SD card".into());
         prefs.open[0] = false;
+        prefs.open[1] = true;
         let mut p = Poll {
             prefs: &prefs,
             hidden: &hidden,
@@ -476,9 +458,15 @@ mod tests {
             status: 4 | 65536,
             ..Default::default()
         };
-        assert_eq!(m.heading(Unit::Celsius, "Temperature"), "Temperature");
-        assert!(m.heading(Unit::Hertz, "").contains("Throttled now"));
-        assert!(m.heading(Unit::Watts, "").contains("earlier"));
+        assert_eq!(
+            m.summary().heading(Unit::Celsius, "Temperature"),
+            "Temperature"
+        );
+        assert!(m
+            .summary()
+            .heading(Unit::Hertz, "")
+            .contains("Throttled now"));
+        assert!(m.summary().heading(Unit::Watts, "").contains("earlier"));
     }
     #[test]
     fn gen5_link() {
@@ -502,7 +490,8 @@ fn card_poll_restarts_after_fold_or_replacement() {
         last: None,
     };
     let start = Instant::now();
-    let prefs = Preferences::default();
+    let mut prefs = Preferences::default();
+    prefs.open[1] = true;
     let hidden = BTreeSet::new();
     let mut p = Poll {
         prefs: &prefs,

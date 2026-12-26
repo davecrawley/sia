@@ -1,77 +1,38 @@
-This software was born of annoyance. I couldn't find a utility that cleanly displayed system temperatures at the same time as telling me the utilization rates of system components. The graphical diagnostic systems that were available deluged their graphs with lots of useless information from multiple redundant places, used hard to decipher names for system resources and overall the things that I saw were inelegant, annoying to use and didn't really tell me the information I wanted. I quickly pulled together a verison that didn't have these shortcomings.
+# SIA · System Information Analyzer
 
----
+SIA samples Linux system counters and plots them on the desktop or in a browser. Both viewers use the same Rust dashboard. A fresh profile opens Utilization and Temperatures. Click the triangles to reveal other graphs or configuration panels. Saved choices take precedence.
 
-# SIA - The System Information Analyzer
+## Run
 
-A clean, elegant, and useful system monitoring tool.
-
-## What It Does
-
-* Displays real-time system temperatures for CPU, GPU, and other thermal sensors.
-* Shows utilization rates of key system components (CPU, GPU, memory, etc.).
-* Shows Current operting frequency rates across system components.
-
----
-
-## Why You’ll Like It
-
-* Instant clarity: See what’s hot and what’s busy in one glance.
-* Elegant simplicity: Only display the information you need
-* Developer-friendly: Written in Rust — small, fast, and easy to contribute to.
-
-I built this because I wanted something better — and I’d love your help making it even better. Pull requests, ideas, and performance tweaks are all welcome. If you think other tools are too noisy or annoying, this is for you.
-
----
-
-## Distribution
-
-A .deb is available here:
-
-https://github.com/davecrawley/sia/releases/download/Initial/sia_0.0.1-1_amd64.deb
-
-## Quick install (Debian/Ubuntu)
-
-```bash
-wget https://github.com/davecrawley/sia/releases/download/Initial/sia_0.0.1-1_amd64.deb
-sudo apt install ./sia_0.0.1-1_amd64.deb
+```sh
+cargo build --release --locked --bin sia
+./target/release/sia             # Desktop
+./target/release/sia --serve     # Desktop and browser
+./target/release/sia --headless  # Browser only
 ```
 
-After installation, run:
+For browser mode open the printed URL on a trusted network. Use `--require-key` to require a key. See [PHASE4.md](PHASE4.md) for network settings, hardware support and benchmark recording.
 
-```bash
-sia
+Hover over a plot to read values at one instant. The underlined time is seconds since collection began. Linked plots share that time. The color stripe identifies the trace when adjacent readings stack. Pause or Space freezes your view while collection continues. Export saves the visible interval in local time, e.g. `~/sia/window-20261225235933.csv` on desktop or a browser download. Benchmark recording is a separate, optional aggregate file.
+
+## How a reading reaches the screen
+
+1. **Viewer demand** — `src/main.rs` holds the preferences and layout. Open plots and selected sensors determine what the viewer requests. Stored graph indices are stable even when display order changes.
+2. **Sampling** — `src/source.rs` assembles a snapshot. `lib.rs` wires the clock and providers into `collection.rs`. See `model.rs` for data types and `providers/` for Linux and NVIDIA reads. `monitor/` adds storage, pressure, RAM and power. `limits.rs` handles throttling indicators.
+3. **Optional helpers** — `monitor/perf.rs` talks to `bin/sia-perf.rs`, which uses `counters.rs` for restricted counters. The GUI runs unprivileged. `ai.rs` polls llama.cpp on the host and also contains the shared Local AI panel. `record.rs` owns benchmark CSV updates.
+4. **Transport** — `server.rs` combines viewer demand and shares the latest sample. `wire.rs` defines the messages. The browser bridge in `browser.rs` feeds the same dashboard via WebSocket. History lives in each viewer.
+5. **Drawing** — `main.rs` lays out charts and controls. `names.rs` handles labels and `summary.rs` handles summaries. `inspect.rs` maps cursor time to each plot, freezes snapshots and exports CSV. Changes to inspection usually need no collector changes.
+
+## Make a change
+
+For a new sensor, follow an existing reading from its provider through the snapshot to its graph. Check units, unavailable values, selection and folded plots. Add a fixture beside the module. For a UI change, test both viewers. The native executable embeds the compressed assets in `web/`, so rebuild them **before** building the binary after changing shared UI code.
+
+```sh
+cargo fmt --check
+cargo test --locked
+cargo test --locked --no-default-features
+./build-web.sh
+cargo build --release --locked --bins
 ```
-Or just look for a picture of a singer with a bow on her head in your app finder.
 
-## Build from source (optional)
-
-```bash
-git clone https://github.com/davecrawley/sia.git
-cd sia
-cargo build --release
-```
-
-The compiled binary will be in `target/release/sia`.
-
----
-
-## How you can help
-
-The number one thing we need help with is testing. It was designed and tested on a system that was intel/nvidia based but because the probes and outputs are so system dependent, we can't be sure whether they will still work on hardware from companies that do things a little differently. Even things like the UI could break on systems that have a different number of sensors than the one on which it was designed. So please try it and tell us whether its working right.
-If you spot a bug or have an idea to make SIA better, open an [issue on GitHub](https://github.com/davecrawley/sia/issues) or submit a pull request.
-
-Let’s keep system monitoring simple, elegant, and actually useful.
-
-## Changes I'd like to see
-
-* Perfomance improvements, performance improvements, performance improvements - a system monitoring tool should consume the minimum of system resources
-* Headless operation - provide an equivalent system monitoring features from a web-page that can be accessed remotely
-* CSV file triggering - so that data can be analyzed later
-* Triggering inside the code - so you can correlate what your code is doing to how the system is performing
-
----
-
-## License
-
-BSD - 3 Clause.
+The packaged viewer is ready to use. Regeneration requires the wasm32-unknown-unknown target and matching wasm-bindgen CLI. See [TESTS.txt](TESTS.txt) for versions and integration checks. The browser smoke test uses Playwright, Pillow and Chromium.

@@ -1,3 +1,4 @@
+// Linux sensor discovery and acquisition for the native collector.
 use super::{descriptor, emit};
 use crate::collection::{Demand, Provider};
 use crate::model::{

@@ -1,15 +1,40 @@
+// Shared dashboard. Keep native collection and browser transport outside the drawing code.
+#[path = "ai.rs"]
+mod ai;
+#[path = "summary.rs"]
+mod summary;
+use summary::Summary;
+#[path = "wire.rs"]
+mod wire;
+use wire::{Frame, Interest, Schema};
+#[cfg(target_arch = "wasm32")]
+#[path = "browser.rs"]
+mod browser;
+#[cfg(target_arch = "wasm32")]
+use crate as sia;
+#[path = "inspect.rs"]
+mod inspect;
+#[cfg(not(target_arch = "wasm32"))]
+mod limits;
+#[cfg(not(target_arch = "wasm32"))]
 mod monitor;
+#[cfg(not(target_arch = "wasm32"))]
 mod names;
+#[cfg(not(target_arch = "wasm32"))]
+mod record;
+#[cfg(not(target_arch = "wasm32"))]
+mod server;
+#[cfg(not(target_arch = "wasm32"))]
+mod source;
 use eframe::egui;
 use egui::Color32;
 use egui_plot::{AxisHints, Line, Plot, PlotBounds, PlotPoints};
-use sia::clock::NativeClock;
-use sia::collection::{Collector, Demand};
-use sia::model::{MetricDescriptor, Timestamp, Unit};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::time::{Duration, Instant};
 
-#[derive(Default)]
+use sia::model::{MetricDescriptor, Unit};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use web_time::{Duration, Instant};
+
+#[derive(Default, Clone)]
 struct RollingSeries {
     points: VecDeque<[f64; 2]>,
     cap: usize,
@@ -93,6 +118,7 @@ impl RollingSeries {
     }
 }
 
+#[derive(Clone)]
 struct ViewMetric {
     descriptor: MetricDescriptor,
     series: RollingSeries,
@@ -147,6 +173,7 @@ fn uptime(seconds: u64) -> String {
     }
 }
 
+const MAX_WINDOW: usize = 4000;
 // Display order is independent of the stored preference and collector indices.
 const DISPLAY_ORDER: [usize; 6] = [0, 2, 1, 3, 4, 5];
 const GRAPHS: [(Unit, &str); 6] = [
@@ -161,6 +188,8 @@ const GRAPHS: [(Unit, &str); 6] = [
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Preferences {
+    ai_open: bool,
+    ai_lines: [bool; 2],
     #[serde(deserialize_with = "load_open")]
     open: [bool; 6],
     line_width: f32,
@@ -192,7 +221,9 @@ fn load_open<'de, D: serde::Deserializer<'de>>(d: D) -> Result<[bool; 6], D::Err
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            open: [true, true, true, false, false, false],
+            open: [true, false, true, false, false, false],
+            ai_open: false,
+            ai_lines: [true; 2],
             line_width: 1.5,
             plot_height: 0.,
             panels: [false; 3],
@@ -227,13 +258,13 @@ fn color(name: &str) -> Color32 {
     }
 }
 
+fn descriptor_available(d: &MetricDescriptor) -> bool {
+    d.entity_id != "gpu:nvidia:unresolved"
+        && !matches!(d.capability, sia::model::Capability::Unsupported(_))
+}
 impl ViewMetric {
     fn available(&self) -> bool {
-        self.descriptor.entity_id != "gpu:nvidia:unresolved"
-            && !matches!(
-                self.descriptor.capability,
-                sia::model::Capability::Unsupported(_)
-            )
+        descriptor_available(&self.descriptor)
     }
 
     fn key(&self) -> String {
@@ -301,6 +332,9 @@ fn section_header(ui: &mut egui::Ui, title: &str, open: bool) -> bool {
 }
 
 fn resize_by(ui: &egui::Ui, request: &mut Option<(Instant, f32)>, delta: f32) {
+    if cfg!(target_arch = "wasm32") {
+        return;
+    }
     if !ui.input(|i| {
         i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
     }) {
@@ -326,6 +360,7 @@ fn resize_by(ui: &egui::Ui, request: &mut Option<(Instant, f32)>, delta: f32) {
     ui.ctx().request_repaint();
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 const TITLE: &str = "SIA - System Information Analyzer - © David Crawley 2026";
 const PRIMARY: [(&str, &str); 4] = [
     ("CPU", "cpu.utilization"),
@@ -462,6 +497,10 @@ fn is_core(m: &ViewMetric) -> bool {
 fn display_order(m: &ViewMetric) -> (u8, &str) {
     let name = m.name.as_str();
     let rank = match name {
+        "VRAM activity (proxy)" => 0,
+        "RAM traffic" => 1,
+        "PCIe RX" => 2,
+        "PCIe TX" => 3,
         "CPU" => 0,
         "GPU" => 1,
         "RAM" => 2,
@@ -474,12 +513,20 @@ fn display_order(m: &ViewMetric) -> (u8, &str) {
 }
 
 struct App {
-    monitor: monitor::Monitor,
+    paused: Option<inspect::Snapshot>,
+    warnings: VecDeque<(f64, u8)>,
+    export_message: String,
+    ai: ai::Panel,
+    monitor: Summary,
+    #[cfg(not(target_arch = "wasm32"))]
+    stream: Option<server::Subscription>,
+    #[cfg(target_arch = "wasm32")]
+    stream: browser::Stream,
     keys: [PlotKey; 6],
     hidden_names: BTreeSet<String>,
-    collector: Collector<NativeClock>,
+
     metrics: Vec<ViewMetric>,
-    topology: names::Topology,
+
     prefs: Preferences,
     draft_font: f32,
     startup_checks: VecDeque<f64>,
@@ -487,9 +534,10 @@ struct App {
     fold_request: Option<(Instant, f32)>,
     overflow: f32,
     last_height: Option<f32>,
+    layout_measure: Option<(f32, f32)>,
     styled: Option<(f32, [u8; 3])>,
     capacity: usize,
-    origin: Option<Timestamp>,
+
     start: Instant,
     seconds: f64,
     sample_period: Duration,
@@ -499,13 +547,17 @@ struct App {
 
 impl App {
     fn new(capacity: usize, sample_hz: f64, prefs: Preferences) -> Self {
-        let mut app = Self {
-            collector: sia::native_collector(),
+        let app = Self {
+            paused: None,
+            warnings: Default::default(),
+            export_message: String::new(),
+            ai: Default::default(),
+            stream: Default::default(),
             metrics: Vec::new(),
             monitor: Default::default(),
             keys: Default::default(),
             hidden_names: BTreeSet::new(),
-            topology: names::Topology::discover(),
+
             draft_font: prefs.font,
             prefs,
             startup_checks: VecDeque::new(),
@@ -513,182 +565,24 @@ impl App {
             fold_request: None,
             overflow: 0.,
             last_height: None,
+            layout_measure: None,
             styled: None,
             capacity,
-            origin: None,
+
             start: Instant::now(),
             seconds: 0.0,
             sample_period: Duration::from_secs_f64((1.0 / sample_hz).max(0.05)),
             last_tick: Instant::now(),
             collection_error: None,
         };
-        app.sample();
-        app
-    }
-
-    fn sample(&mut self) {
-        let [_, _, temperatures, _, _, frequencies] = self.prefs.open;
-        self.collector.set_demand(Demand {
-            utilization: true,
-            bandwidth: self.prefs.open[1],
-            power: self.prefs.open[4],
-            skip_gpu: self
-                .metrics
-                .iter()
-                .filter(|m| !m.visible || self.hidden_names.contains(&m.name))
-                .fold(0, |mask, m| {
-                    mask | sia::providers::gpu_mask(&m.descriptor.metric_id)
-                }),
-            temperatures,
-            frequencies,
-        });
-        self.collector.skip(
-            self.metrics
-                .iter()
-                .filter(|m| {
-                    (!m.visible || self.hidden_names.contains(&m.name))
-                        && m.descriptor.unit != Unit::Percent
-                })
-                .map(ViewMetric::key)
-                .collect(),
-        );
-        let batch = match self.collector.collect() {
-            Ok(batch) => batch,
-            Err(error) => {
-                self.collection_error = Some(error.to_string());
-                // Break each plotted line without inventing another timestamp.
-                for metric in &mut self.metrics {
-                    metric.series.push(self.seconds, f64::NAN);
-                }
-                return;
-            }
+        #[cfg(test)]
+        let app = {
+            let mut a = app;
+            let frame = source::Source::default().read(&[a.interest()]);
+            a.ingest(&frame);
+            a
         };
-        self.collection_error = None;
-        let relative = self
-            .origin
-            .as_ref()
-            .and_then(|origin| batch.observed_at.elapsed_since(origin));
-        if batch.discontinuity || relative.is_none() {
-            self.origin = Some(batch.observed_at.clone());
-            self.seconds = 0.0;
-            for metric in &mut self.metrics {
-                metric.series.points.clear();
-            }
-        } else if let Some(relative) = relative {
-            self.seconds = relative.as_secs_f64();
-        }
-
-        let rows = self.monitor.poll(
-            &self.prefs,
-            &self.hidden_names,
-            &self.metrics,
-            batch.discontinuity,
-        );
-        self.metrics.retain(|m| {
-            m.descriptor.provider != "phase2"
-                || rows
-                    .iter()
-                    .any(|r| r.id == m.descriptor.metric_id && r.name == m.name)
-        });
-        for r in rows {
-            let metric = if let Some(m) = self
-                .metrics
-                .iter_mut()
-                .find(|m| m.descriptor.metric_id == r.id)
-            {
-                m.descriptor.display_name = r.help;
-                m
-            } else {
-                let descriptor = sia::providers::descriptor(
-                    &r.id,
-                    "local",
-                    sia::model::EntityKind::Sensor,
-                    &r.help,
-                    r.unit,
-                    "phase2",
-                    &r.help,
-                );
-                let visible = self
-                    .prefs
-                    .selected
-                    .get(&format!("{}:local", r.id))
-                    .copied()
-                    .unwrap_or(r.default_on);
-                self.metrics.push(ViewMetric {
-                    descriptor,
-                    series: RollingSeries::new(self.capacity),
-                    visible,
-                    color: color(&r.name),
-                    name: r.name,
-                });
-                self.metrics.last_mut().unwrap()
-            };
-            metric
-                .series
-                .push(self.seconds, r.value.unwrap_or(f64::NAN));
-        }
-        for descriptor in batch.descriptors {
-            if let Some(metric) = self.metrics.iter_mut().find(|metric| {
-                metric.descriptor.metric_id == descriptor.metric_id
-                    && metric.descriptor.entity_id == descriptor.entity_id
-            }) {
-                metric.descriptor = descriptor;
-            } else {
-                let mut name = self.topology.label(&descriptor);
-                if self.metrics.iter().any(|m| {
-                    m.available() && m.name == name && m.descriptor.unit == descriptor.unit
-                }) {
-                    let base = name.clone();
-                    let mut n = 2;
-                    while self
-                        .metrics
-                        .iter()
-                        .any(|m| m.name == name && m.descriptor.unit == descriptor.unit)
-                    {
-                        name = format!("{base} ({n})");
-                        n += 1;
-                    }
-                }
-                let default = match descriptor.metric_id.as_str() {
-                    "cpu.frequency" | "gpu.clock.video" => false,
-                    "sensor.temperature" => {
-                        !name.contains("Core ") && !name.starts_with("SSD - NVMe Sensor")
-                    }
-                    _ => true,
-                };
-                let key = format!("{}:{}", descriptor.metric_id, descriptor.entity_id);
-                let visible = self.prefs.selected.get(&key).copied().unwrap_or(default);
-                self.metrics.push(ViewMetric {
-                    descriptor,
-                    series: RollingSeries::new(self.capacity),
-                    visible,
-                    color: color(&name),
-                    name,
-                });
-            }
-        }
-        for metric in &mut self.metrics {
-            if metric.descriptor.provider == "phase2" {
-                continue;
-            }
-            let sample = batch.samples.iter().find(|sample| {
-                sample.metric_id == metric.descriptor.metric_id
-                    && sample.entity_id == metric.descriptor.entity_id
-            });
-            let value = sample
-                .and_then(|sample| sample.value.as_ref().ok())
-                .and_then(|value| value.as_f64())
-                .unwrap_or(f64::NAN);
-            let time = sample
-                .and_then(|sample| {
-                    self.origin
-                        .as_ref()
-                        .and_then(|origin| sample.observed_at.elapsed_since(origin))
-                })
-                .map(|elapsed| elapsed.as_secs_f64())
-                .unwrap_or(self.seconds);
-            metric.series.push(time, value);
-        }
+        app
     }
 
     fn latest(&self, id: &str) -> String {
@@ -740,30 +634,190 @@ impl App {
         [stats, readings]
     }
 
-    fn status(&self, ui: &mut egui::Ui) {
+    // Keep one toolbar row. Give actions priority over optional readings.
+    fn status(&mut self, ui: &mut egui::Ui) {
         let [stats, readings] = self.status_line(ui);
         let font = egui::TextStyle::Body.resolve(ui.style());
-        let (r, _) = ui.allocate_exact_size(
-            egui::vec2(
-                ui.available_width(),
-                ui.text_style_height(&egui::TextStyle::Body) + 2.,
-            ),
-            egui::Sense::hover(),
-        );
-        ui.painter().text(
-            r.left_center(),
-            egui::Align2::LEFT_CENTER,
-            stats,
-            font.clone(),
+        let h = ui.text_style_height(&egui::TextStyle::Body) + 6.;
+        let painter = ui.painter().clone();
+        let text = |s: String| painter.layout_no_wrap(s, font.clone(), Color32::WHITE);
+        let width = ui.available_width();
+        let w = (text("Resume".into()).size().x + h + 12.).min(((width - 8.) / 2.).max(1.));
+        let buttons = w * 2. + 8.;
+        let dismiss = text("Dismiss".into()).size().x + 14.;
+        let mut left = text(stats);
+        let mut right = text(readings);
+        let mut budget = width - buttons - 32.;
+        if !self.export_message.is_empty() {
+            budget -= (dismiss + text("~/sia/window-20261225235933.csv".into()).size().x + 12.)
+                .min((budget * 0.57).max(h));
+        }
+        if left.size().x + right.size().x > budget {
+            right = text(
+                PRIMARY
+                    .map(|(name, id)| format!("{name}: {}", self.latest(id)))
+                    .join("  "),
+            );
+        }
+        if left.size().x + right.size().x > budget {
+            left = text(format!("Uptime {}s", self.start.elapsed().as_secs()));
+        }
+        if left.size().x > budget {
+            left = text(String::new());
+        }
+        while left.size().x + right.size().x > budget && !right.text().is_empty() {
+            right = text(
+                right
+                    .text()
+                    .rsplit_once("  ")
+                    .map_or("", |(prefix, _)| prefix)
+                    .into(),
+            );
+        }
+        let (r, _) = ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::hover());
+        let y = r.top() + 3.;
+        let x = r.left() + left.size().x + if left.size().x > 0. { 16. } else { 0. };
+        ui.painter()
+            .galley(egui::pos2(r.left(), y), left, Color32::WHITE);
+        ui.painter().galley(
+            egui::pos2(r.right() - right.size().x, y),
+            right.clone(),
             Color32::WHITE,
         );
-        ui.painter().text(
-            r.right_center(),
-            egui::Align2::RIGHT_CENTER,
-            readings,
-            font,
-            Color32::WHITE,
-        );
+        let paused = self.paused.is_some();
+        for (i, title) in [if paused { "Resume" } else { "Pause" }, "Export"]
+            .into_iter()
+            .enumerate()
+        {
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(x + i as f32 * (w + 8.), r.bottom() - h),
+                egui::vec2(w, h),
+            );
+            let hit = ui
+                .interact(rect, ui.id().with(("toolbar", i)), egui::Sense::click())
+                .on_hover_text(if i == 0 {
+                    "Space · freeze this viewer only"
+                } else {
+                    "Export visible traces to CSV"
+                });
+            let p = ui.painter();
+            p.rect_filled(
+                rect,
+                4.,
+                if hit.hovered() {
+                    Color32::from_rgb(220, 237, 255)
+                } else {
+                    Color32::WHITE
+                },
+            );
+            let center = rect.left_center() + egui::vec2(h * 0.5, 0.);
+            let point = |x: f32, y: f32| center + egui::vec2(x * h, y * h);
+            let blue = Color32::from_rgb(12, 95, 210);
+            // Draw the icons from primitives so no symbol font is required.
+            if i == 1 {
+                let pen = egui::Stroke::new(h * 0.075, blue);
+                p.line_segment([point(0., -0.31), point(0., 0.12)], pen);
+                p.add(egui::Shape::line(
+                    vec![point(-0.18, -0.05), point(0., 0.13), point(0.18, -0.05)],
+                    pen,
+                ));
+                p.add(egui::Shape::line(
+                    vec![
+                        point(-0.28, 0.12),
+                        point(-0.28, 0.28),
+                        point(0.28, 0.28),
+                        point(0.28, 0.12),
+                    ],
+                    pen,
+                ));
+            } else if paused {
+                p.add(egui::Shape::convex_polygon(
+                    vec![point(-0.19, -0.3), point(0.29, 0.), point(-0.19, 0.3)],
+                    Color32::from_rgb(0, 147, 69),
+                    egui::Stroke::NONE,
+                ));
+            } else {
+                for x in [-0.14, 0.14] {
+                    p.rect_filled(
+                        egui::Rect::from_center_size(point(x, 0.), egui::vec2(h * 0.15, h * 0.56)),
+                        1.,
+                        blue,
+                    );
+                }
+            }
+            p.text(
+                point(0.45, 0.),
+                egui::Align2::LEFT_CENTER,
+                title,
+                font.clone(),
+                Color32::BLACK,
+            );
+            if hit.clicked() {
+                if i == 0 {
+                    self.pause();
+                } else {
+                    self.export_message = self.export();
+                }
+            }
+        }
+        if !self.export_message.is_empty() {
+            let start = x + buttons + 10.;
+            let end = r.right() - right.size().x - 10.;
+            let room = end - start;
+            let compact = room < dismiss + 2. * h;
+            let dw = if compact { h } else { dismiss };
+            let max = (room - dw - 8.).max(0.);
+            let path = self
+                .export_message
+                .strip_prefix("Saved ")
+                .unwrap_or(&self.export_message);
+            let mut label = text(path.into());
+            // Prefer a home-relative path before shortening the filename.
+            #[cfg(not(target_arch = "wasm32"))]
+            if label.size().x > max {
+                if let Some(home) = std::env::var_os("HOME") {
+                    if let Ok(rel) = std::path::Path::new(path).strip_prefix(home) {
+                        label = text(format!("~/{}", rel.display()));
+                    }
+                }
+            }
+            if label.size().x > max {
+                let mut prefix = label.text().to_owned();
+                while !prefix.is_empty() && label.size().x > max {
+                    prefix.pop();
+                    label = text(format!("{prefix}…"));
+                }
+            }
+            let at = egui::pos2(start, r.bottom() - h);
+            if label.size().x <= max {
+                ui.interact(
+                    egui::Rect::from_min_size(at, label.size()),
+                    ui.id().with("export-path"),
+                    egui::Sense::hover(),
+                )
+                .on_hover_text(&self.export_message);
+                ui.painter()
+                    .galley(at + egui::vec2(0., 3.), label.clone(), Color32::WHITE);
+            }
+            let rect = egui::Rect::from_min_size(
+                at + egui::vec2(label.size().x.min(max) + 8., 0.),
+                egui::vec2(dw, h),
+            );
+            let hit = ui
+                .interact(rect, ui.id().with("dismiss-export"), egui::Sense::click())
+                .on_hover_text(format!("{} · Dismiss", self.export_message));
+            ui.painter().rect_filled(rect, 4., Color32::WHITE);
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                if compact { "×" } else { "Dismiss" },
+                font,
+                Color32::BLACK,
+            );
+            if hit.clicked() {
+                self.export_message.clear();
+            }
+        }
     }
 
     fn collapsed(&mut self, ui: &mut egui::Ui, pending: &mut Vec<(usize, String)>) {
@@ -774,7 +828,9 @@ impl App {
             ui.spacing_mut().item_spacing.x = self.prefs.font;
             for (id, title) in pending.drain(..) {
                 if section_header(ui, &title, false) {
-                    if id < GRAPHS.len() {
+                    if id == GRAPHS.len() + 3 {
+                        self.prefs.ai_open = true;
+                    } else if id < GRAPHS.len() {
                         self.prefs.open[id] = true;
                     } else {
                         self.prefs.panels[id - GRAPHS.len()] = true;
@@ -786,13 +842,16 @@ impl App {
         });
     }
 
+    // Draw in visual order while keeping stable preference indices for existing profiles.
     fn graphs(&mut self, ui: &mut egui::Ui, viewport: f32) {
         let size = ui.ctx().screen_rect().size();
-        let count = self.prefs.open.iter().filter(|v| **v).count();
+        let count =
+            self.prefs.open.iter().filter(|v| **v).count() + usize::from(self.prefs.ai_open);
         // Only a manual resize redistributes vertical space. After a fold,
         // wait for the window manager to supply the new baseline.
         if self.prefs.plot_height <= 0. {
-            self.prefs.plot_height = ((viewport * 0.72 - 4. * self.prefs.font) / 3.)
+            self.prefs.plot_height = ((viewport * 0.72 - 4. * self.prefs.font)
+                / count.max(1) as f32)
                 .max(110.)
                 .round();
         } else if let Some(last) = self.last_height {
@@ -817,10 +876,15 @@ impl App {
         self.last_height = Some(size.y);
         let height = self.prefs.plot_height.max(self.prefs.font * 5.);
         let mut pending = Vec::new();
-        let bottom = DISPLAY_ORDER
-            .into_iter()
-            .rev()
-            .find(|&i| self.prefs.open[i]);
+        let mut plots = Vec::with_capacity(count);
+        let bottom = if self.prefs.ai_open {
+            None
+        } else {
+            DISPLAY_ORDER
+                .into_iter()
+                .rev()
+                .find(|&i| self.prefs.open[i])
+        };
         let mut seen = BTreeSet::new();
         let xmax = self.seconds.max(self.prefs.window);
         let xmin = xmax - self.prefs.window;
@@ -871,6 +935,8 @@ impl App {
             let step = std::cell::Cell::new(0.);
             let grid = egui_plot::log_grid_spacer(10);
             let mut plot = Plot::new(title)
+                .show_x(false)
+                .show_y(false)
                 .x_grid_spacer(|input| {
                     let marks = grid(input);
                     if let Some(mark) = marks.first() {
@@ -937,7 +1003,7 @@ impl App {
                 plot = plot.link_axis(egui::Id::new("time"), true, false);
             }
             let mut entries = lines()
-                .filter(|m| m.descriptor.metric_id != "imc" || monitor::ram::peak().is_some())
+                .filter(|m| m.descriptor.metric_id != "imc" || self.monitor.ram_known)
                 .collect::<Vec<_>>();
             entries.sort_by_key(|m| display_order(m));
             // Keep contiguous core ranges together when both graphs use them.
@@ -967,6 +1033,9 @@ impl App {
                 p.set_plot_bounds(PlotBounds::from_min_max([xmin, low], [xmax, high]));
                 for m in lines() {
                     if !self.hidden_names.contains(&m.name) {
+                        if unit == Unit::Percent && !self.warnings.is_empty() {
+                            inspect::highlight(p, m, &self.warnings, xmin, self.prefs.line_width);
+                        }
                         m.series.draw(
                             p,
                             xmin,
@@ -1017,7 +1086,26 @@ impl App {
             }
             frame.min.y = overlay.cursor().top() - 5.;
             key.show(ui, frame, i, &entries, &mut self.hidden_names);
+            plots.push((i, response.transform, overlay.min_rect().right()));
         }
+        if self.prefs.ai_open {
+            self.collapsed(ui, &mut pending);
+            if section_header(ui, "Local AI (tok/s)", true) {
+                self.prefs.ai_open = false;
+                self.ai = Default::default();
+                self.font_fit = Some(1);
+                ui.ctx().request_repaint();
+            } else {
+                plots.push((
+                    GRAPHS.len(),
+                    self.ai.show(ui, &mut self.prefs, height, xmin, xmax),
+                    0.0,
+                ));
+            }
+        } else {
+            pending.push((GRAPHS.len() + 3, "Local AI (tok/s)".into()));
+        }
+        self.cursor(ui, &plots);
         self.settings(ui, &mut pending);
     }
 
@@ -1054,10 +1142,15 @@ impl App {
             ui.push_id(title, |ui| match i {
                 0 => {
                     ui.horizontal_wrapped(|ui| {
+                        let width = ui.spacing().slider_width;
+                        ui.spacing_mut().slider_width = width * 2.5;
                         ui.add(
-                            egui::Slider::new(&mut app.prefs.window, 30.0..=900.0)
+                            egui::Slider::new(&mut app.prefs.window, 30.0..=MAX_WINDOW as f64)
+                                .logarithmic(true)
+                                .integer()
                                 .text("Window (s)"),
                         );
+                        ui.spacing_mut().slider_width = width;
                         ui.checkbox(&mut app.prefs.linked, "Link time axes");
                         ui.add(
                             egui::Slider::new(&mut app.draft_font, 10.0..=40.0).text("Font size"),
@@ -1072,6 +1165,8 @@ impl App {
                         );
                         ui.label("Text color");
                         ui.color_edit_button_srgb(&mut app.prefs.color);
+                        #[cfg(not(target_arch = "wasm32"))]
+                        record::controls(ui);
                     });
                 }
                 1 => {
@@ -1179,6 +1274,7 @@ impl App {
         let [r, g, b] = self.prefs.color;
         let fg = Color32::from_rgb(r, g, b);
         ctx.style_mut(|style| {
+            style.visuals = egui::Visuals::dark();
             style.visuals.override_text_color = Some(fg);
             style.spacing.scroll = egui::style::ScrollStyle::solid();
             for font in style.text_styles.values_mut() {
@@ -1212,6 +1308,7 @@ impl eframe::App for App {
 }
 
 impl App {
+    // Process incoming data before layout so resizing and inspection use the same frame.
     fn render(&mut self, ctx: &egui::Context) {
         // The compositor can ignore the initial resize or restore saved geometry later.
         // Recheck twice, without taking control away from a user interacting with SIA.
@@ -1226,15 +1323,23 @@ impl App {
         self.style(ctx);
         if self.last_tick.elapsed() >= self.sample_period {
             self.last_tick = Instant::now();
-            self.sample();
         }
+        if !ctx.wants_keyboard_input()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
+        {
+            self.pause();
+        }
+        self.exchange(ctx);
         egui::TopBottomPanel::top("live_status")
             .frame(
                 egui::Frame::none()
                     .fill(Color32::from_gray(24))
                     .inner_margin(egui::Margin::symmetric(8., 2.)),
             )
-            .show(ctx, |ui| self.status(ui));
+            .show(ctx, |ui| {
+                self.status(ui);
+            });
+        self.swap_snapshot();
         egui::CentralPanel::default().show(ctx, |ui| {
             if let Some(error) = &self.collection_error {
                 ui.label(error);
@@ -1245,7 +1350,35 @@ impl App {
                 .show(ui, |ui| {
                     self.graphs(ui, viewport);
                 });
+            self.swap_snapshot();
             self.overflow = (scroll.content_size.y - viewport).max(0.);
+            // A horizontal resize can add or remove rows without changing
+            // the window height. Reconcile against the measured layout once.
+            // Keep native fold and font resize requests in control otherwise.
+            let width = ui.available_width();
+            let plots =
+                self.prefs.open.iter().filter(|v| **v).count() + usize::from(self.prefs.ai_open);
+            let controls = scroll.content_size.y - plots as f32 * self.prefs.plot_height;
+            let reflow = self
+                .layout_measure
+                .replace((width, controls))
+                .is_some_and(|(w, h)| {
+                    (w - width).abs() > 0.5 || (h - controls).abs() > self.prefs.font * 0.75
+                });
+            if cfg!(target_arch = "wasm32")
+                || (reflow && self.font_fit.is_none() && self.startup_checks.is_empty())
+            {
+                if plots > 0 {
+                    let min = (self.prefs.font * 5.).max(110.);
+                    let next = (self.prefs.plot_height
+                        + (viewport - scroll.content_size.y) / plots as f32)
+                        .max(min);
+                    if (next - self.prefs.plot_height).abs() >= 1. {
+                        self.prefs.plot_height = next;
+                        ctx.request_repaint();
+                    }
+                }
+            }
             // On launch or font release, let wrapped rows settle, then fit the
             // actual contents. Never carry unused space into the next layout.
             if self.startup_checks.front().is_some_and(|t| now >= *t) {
@@ -1277,32 +1410,41 @@ impl App {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
+    let hub = server::launch();
+
     let options = eframe::NativeOptions {
+        follow_system_theme: false,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1230.0, 1130.0])
             .with_min_inner_size([950.0, 160.0])
             .with_title(TITLE),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "SIA - System Information Analyzer",
         options,
-        Box::new(|cc| {
-            Ok(Box::new(App::new(
-                902,
+        Box::new(move |cc| {
+            let mut app = App::new(
+                MAX_WINDOW + 2,
                 1.0,
                 cc.storage
                     .and_then(|s| eframe::get_value(s, "display"))
                     .unwrap_or_default(),
-            )))
+            );
+            app.stream = Some(hub.subscribe(app.interest(), Some(cc.egui_ctx.clone())));
+            Ok(Box::new(app))
         }),
-    )
+    );
+    record::stop();
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sia::model::Timestamp;
 
     #[test]
     fn history_ignores_old_points_and_missing_samples() {
@@ -1413,6 +1555,7 @@ mod tests {
 fn fold_preserves_plot_height_across_delayed_window_events() {
     let ctx = egui::Context::default();
     let mut app = App::new(902, 1., Preferences::default());
+    app.prefs.open[1] = true;
     app.prefs.plot_height = 220.;
     app.style(&ctx);
     app.font_fit = None;
@@ -1823,7 +1966,7 @@ fn phase_one_settings_migrate_and_round_trip() {
     assert!(new.selected["cpu.frequency:1"]);
     assert_eq!(
         Preferences::default().open,
-        [true, true, true, false, false, false]
+        [true, false, true, false, false, false]
     );
 }
 
@@ -1831,6 +1974,7 @@ fn phase_one_settings_migrate_and_round_trip() {
 fn reverse_resize_consumes_scroll_before_expanding_graphs() {
     let ctx = egui::Context::default();
     let mut app = App::new(902, 1., Preferences::default());
+    app.prefs.open[1] = true;
     assert_eq!(app.prefs.panels, [false; 3]);
     app.style(&ctx);
     app.font_fit = None;
@@ -2014,6 +2158,7 @@ fn scrolling_ruler_keeps_grid_phase() {
 fn ruler_follows_grid_on_linked_plots() {
     let ctx = egui::Context::default();
     let mut app = App::new(902, 1., Preferences::default());
+    app.prefs.open[1] = true;
     app.prefs.plot_height = 200.;
     for (window, expected) in [(60., 1.), (900., 10.)] {
         app.prefs.window = window;
@@ -2112,5 +2257,100 @@ fn flat_sensor_scales_render_at_minimum_height() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn full_history_survives_wrap() {
+    let mut series = RollingSeries::new(MAX_WINDOW + 2);
+    for i in 0..=5000 {
+        series.push(i as f64, i as f64);
+    }
+    assert_eq!(series.min_max(1000., 5000., 1.), Some((1000., 5000.)));
+}
+#[test]
+fn bandwidth_priority_matches_configuration() {
+    let mut app = App::new(120, 1., Preferences::default());
+    tests::add_cores(&mut app);
+    let rows = &mut app.metrics[..5];
+    for (m, name) in rows.iter_mut().zip([
+        "SSD - NVMe",
+        "PCIe TX",
+        "RAM traffic",
+        "PCIe RX",
+        "VRAM activity (proxy)",
+    ]) {
+        m.name = name.into();
+        m.descriptor.metric_id = if name.starts_with("SSD") {
+            "disk.nvme"
+        } else {
+            "metric"
+        }
+        .into();
+    }
+    rows.sort_by(|a, b| display_order(a).cmp(&display_order(b)));
+    assert_eq!(
+        rows.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+        [
+            "VRAM activity (proxy)",
+            "RAM traffic",
+            "PCIe RX",
+            "PCIe TX",
+            "SSD - NVMe"
+        ]
+    );
+}
+
+#[test]
+fn fresh_profile_only_shows_utilization_and_temperature() {
+    let p = Preferences::default();
+    assert_eq!(p.open, [true, false, true, false, false, false]);
+    assert!(!p.ai_open);
+    assert_eq!(p.panels, [false; 3]);
+}
+
+#[test]
+fn export_feedback_keeps_one_row_and_path() {
+    let ctx = egui::Context::default();
+    let mut app = App::new(
+        902,
+        1.,
+        Preferences {
+            font: 22.,
+            ..Default::default()
+        },
+    );
+    app.style(&ctx);
+    let path = "/home/david/sia/window-20261225235933.csv";
+    for width in [1130., 1400., 1900.] {
+        let mut heights = vec![];
+        for msg in [String::new(), format!("Saved {path}"), String::new()] {
+            app.export_message = msg;
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width, 200.),
+                    )),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        app.status(ui);
+                        heights.push(ui.next_widget_position().y - ui.max_rect().top());
+                    });
+                },
+            );
+            if width == 1900. && !app.export_message.is_empty() {
+                assert!(out
+                    .shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==path)));
+            }
+        }
+        assert!(
+            heights[0] < 42. && heights.iter().all(|h| *h == heights[0]),
+            "{heights:?}"
+        );
     }
 }
