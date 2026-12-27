@@ -368,6 +368,7 @@ impl Monitor {
     pub fn summary(&self) -> super::Summary {
         super::Summary {
             limits: 0,
+            npu_mib: None,
             status: self.status,
             mbps: self.perf.mbps,
             ram_known: ram::peak().is_some(),

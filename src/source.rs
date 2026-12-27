@@ -1,3 +1,5 @@
+#[path = "npu.rs"]
+mod npu;
 // Translate viewer demand into sensor reads and assemble the current snapshot.
 use super::*;
 use sia::{
@@ -40,6 +42,7 @@ impl Sensor {
     }
 }
 pub struct Source {
+    npu: npu::Npu,
     schema: std::sync::Arc<Schema>,
     collector: Collector<NativeClock>,
     monitor: monitor::Monitor,
@@ -57,6 +60,7 @@ impl Default for Source {
         Self {
             schema: Default::default(),
             collector: sia::native_collector(),
+            npu: Default::default(),
             monitor: Default::default(),
             topology: names::Topology::discover(),
             origin: None,
@@ -119,11 +123,22 @@ impl Source {
             self.seconds = relative.as_secs_f64();
         }
 
-        let rows = self.monitor.poll(
+        let mut rows = self.monitor.poll(
             &self.prefs,
             &BTreeSet::new(),
             &self.metrics,
             batch.discontinuity,
+        );
+        let wanted = |id: &str| {
+            self.metrics
+                .iter()
+                .any(|m| m.visible && m.descriptor.metric_id == id)
+        };
+        self.npu.poll(
+            &mut rows,
+            self.seconds,
+            wanted("npu.utilization") || record::enabled(),
+            wanted("npu.frequency"),
         );
         self.metrics.retain(|m| {
             m.descriptor.provider != "phase2"
@@ -229,7 +244,7 @@ impl Source {
         for m in &mut self.metrics {
             m.visible = m.requested(clients)
                 || (self.prefs.ai_open
-                    && record::IDS[8..].contains(&m.descriptor.metric_id.as_str()))
+                    && record::IDS[8..10].contains(&m.descriptor.metric_id.as_str()))
                 || (recording && record::IDS.contains(&m.descriptor.metric_id.as_str()));
         }
         self.sample();
@@ -259,6 +274,7 @@ impl Source {
             })
         });
         let mut summary = self.monitor.summary();
+        summary.npu_mib = self.npu.mib;
         let on = |id: &str| {
             self.prefs.open[0]
                 && self

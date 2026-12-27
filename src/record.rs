@@ -68,7 +68,7 @@ pub fn controls(ui: &mut egui::Ui) {
         }
     }
 }
-pub const IDS: [&str; 10] = [
+pub const IDS: [&str; 11] = [
     "cpu.utilization",
     "gpu.utilization",
     "memory.occupancy",
@@ -79,6 +79,7 @@ pub const IDS: [&str; 10] = [
     "gpu.rx",
     "package.w",
     "gpu.power",
+    "npu.utilization",
 ];
 fn read(path: &str) -> String {
     fs::read_to_string(path).unwrap_or_default()
@@ -261,6 +262,24 @@ impl Event {
                     })
                     .unwrap_or_default(),
                 build.into(),
+                ai::arg(args, "--threads")
+                    .or_else(|| ai::arg(args, "-t"))
+                    .unwrap_or_default()
+                    .into(),
+                ai::arg(args, "--threads-batch")
+                    .or_else(|| ai::arg(args, "-tb"))
+                    .unwrap_or_default()
+                    .into(),
+                m["memory"]["effective"]["devices"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|d| d["kind"] == "device" && d["model"].as_u64().unwrap_or(0) > 0)
+                    .filter_map(|d| d["name"].as_str())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>()
+                    .join("+"),
             ]);
         }
         Self {
@@ -290,6 +309,8 @@ const WIDTH: [usize; 19] = [
 ];
 #[derive(Default, Clone)]
 struct Totals {
+    npu_sum: f64,
+    npu_time: f64,
     n: u64,
     duration: f64,
     slow: u64,
@@ -325,9 +346,10 @@ impl Totals {
             self.failed.to_string(),
             fmt(self.failed as f64 * 100., self.n as f64),
         ]);
-        for i in 4..16 {
+        for i in 4..15 {
             out.push(fmt(self.sums[i], self.weights[i]))
         }
+        out.push(fmt(self.weights[15], self.sums[15]));
         out.push(self.duration.to_string());
         for i in 0..16 {
             out.extend([self.sums[i].to_string(), self.weights[i].to_string()])
@@ -413,7 +435,7 @@ fn legacy_header() -> String {
     let rest = rest.replace(",Mtok/kWh,", ",Mtok/kWh detail,");
     format!("Identifier,{QUICK},{rest}Reserve,Checksum\n")
 }
-fn header() -> String {
+fn v1_header() -> String {
     let mut h=legacy_header().replace("Hostname,CPU,GPU,","Config hash,CPU,GPU,RAM MiB,RAM MTs,Channels,VRAM MiB,Contributor hash,").replace(",Reserve,",",Prompt ms,Cache reuse %,Peak context,Peak context %,Total prompt ms,Timed prompts,Cached tokens,Cache eligible tokens,Reserve,");
     for (i, label) in [
         "Input length",
@@ -453,16 +475,46 @@ fn header() -> String {
         env!("CARGO_PKG_VERSION")
     )
 }
+// Disk layout groups the five tuning fields beside the quick results.
+// Keep the original internal identity order so 0.1 hashes remain meaningful.
+fn header() -> String {
+    let old = v1_header();
+    let mut h = old
+        .split_once('\n')
+        .unwrap()
+        .1
+        .replace("Mtok/kWh", "kWh/Mtok")
+        .replace(",Reserve,", ",NPU percent seconds,NPU seconds,Reserve,");
+    let tuning = "Context,KV K,KV V,Flash,GPU weights %,";
+    h = h
+        .replace(",GPU %,RAM %,", ",GPU %,NPU %,RAM %,")
+        .replace(tuning, "")
+        .replace(",Runs,", &format!(",{tuning}Runs,"))
+        .replace(",Build,", ",Build,Threads,Prompt threads,Backend,");
+    format!(
+        "SIA Benchmark,0.2,Minimum compatible,0.2,SIA version,{}\n{h}",
+        env!("CARGO_PKG_VERSION")
+    )
+}
 fn key(fields: &[String]) -> io::Result<String> {
-    if !matches!(fields.len(), 19 | 23) {
+    if !matches!(fields.len(), 19 | 23 | 26) {
         return Err(bad());
     }
     use sha2::{Digest, Sha256};
     let mut fields = fields.to_vec();
+    let extra = if fields.len() == 26 {
+        fields.split_off(23)
+    } else {
+        vec![String::new(); 3]
+    };
     fields.resize(24, String::new());
+    if extra.iter().any(|x| !x.is_empty()) {
+        fields.extend(extra);
+    }
     fields[16].clear();
     let digest = Sha256::digest(serde_json::to_vec(&fields).map_err(|_| bad())?);
     fields[16] = format!("{digest:x}")[..32].to_owned();
+    fields.resize(27, String::new());
     let mut out = String::new();
     for (i, v) in fields.iter().enumerate() {
         let mut v = v.trim_end().replace(['\r', '\n'], " ");
@@ -536,21 +588,75 @@ fn crc(data: &[u8]) -> u8 {
     }
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"[c as usize]
 }
+fn take(s: &str, n: usize) -> io::Result<(&str, &str)> {
+    Ok(s.split_at(boundary(s, n).ok_or_else(bad)?))
+}
+// Reconstruct the canonical identity without decoding and re-escaping CSV text.
+fn parse_row(body: &str, old: bool) -> io::Result<(String, Totals)> {
+    let (id, r) = take(body, 1)?;
+    let (k, data) = if old {
+        let (_, r) = take(r, 8)?;
+        let (meta, r) = take(r, 23)?;
+        (format!("{id}{meta}\"\",\"\",\"\","), r)
+    } else {
+        let (_, r) = take(r, 4)?;
+        let (tuning, r) = take(r, 5)?;
+        let (_, r) = take(r, 4)?;
+        let (model, r) = take(r, 9)?;
+        let (build, r) = take(r, 1)?;
+        let (extra, r) = take(r, 3)?;
+        let (hardware, r) = take(r, 8)?;
+        (format!("{id}{model}{tuning}{build}{hardware}{extra}"), r)
+    };
+    let mut v = data
+        .rsplit_once(',')
+        .ok_or_else(bad)?
+        .0
+        .split(',')
+        .map(str::trim)
+        .collect::<Vec<_>>();
+    if v.len() != if old { 67 } else { 70 } {
+        return Err(bad());
+    }
+    if !old {
+        v.remove(16);
+    } // The displayed NPU mean is derived from the two trailing totals.
+    let mut a = Totals::parse(&v[..67]).ok_or_else(bad)?;
+    if !old {
+        a.npu_sum = v[67].parse().map_err(|_| bad())?;
+        a.npu_time = v[68].parse().map_err(|_| bad())?;
+    }
+    Ok((k, a))
+}
 fn line(k: &str, a: &Totals) -> io::Result<Vec<u8>> {
-    let (id, metadata) = k.split_at(boundary(k, 1).ok_or_else(bad)?);
+    let (id, rest) = take(k, 1)?;
+    let (model, rest) = take(rest, 9)?;
+    let (tuning, rest) = take(rest, 5)?;
+    let (build, rest) = take(rest, 1)?;
+    let (hardware, extra) = take(rest, 8)?;
+    let metadata = format!("{model}{build}{extra}{hardware}");
     let avg = |i: usize, p| quick(a.sums[i], a.weights[i], p);
     let summary = [
         avg(3, 1),
         avg(2, 1),
         quick(100. * a.failed as f64, a.n as f64, 1),
-        avg(15, 2),
+        quick(a.weights[15], a.sums[15], 3),
         a.n.to_string(),
         quick(a.duration, a.n as f64, 1),
         avg(0, 1),
         avg(1, 1),
     ]
     .join(",");
-    let mut bytes = format!("{id}{summary},{metadata}{},", a.columns().join(",")).into_bytes();
+    let (quick, counts) = take(&summary, 4)?;
+    let mut details = a.columns();
+    details.insert(16, fmt(a.npu_sum, a.npu_time));
+    let mut bytes = format!(
+        "{id}{quick}{tuning}{counts},{metadata}{},{},{},",
+        details.join(","),
+        a.npu_sum,
+        a.npu_time
+    )
+    .into_bytes();
     if bytes.len() > ROW - 3 {
         return Err(bad());
     }
@@ -706,6 +812,33 @@ impl Store {
         reader.read_line(&mut meta)?;
         reader.read_line(&mut columns)?;
         let (prefix, version) = meta.trim_end().rsplit_once(',').ok_or_else(bad)?;
+        if prefix == "SIA Benchmark,0.1,Minimum compatible,0.1,SIA version"
+            && !version.is_empty()
+            && columns == v1_header().split_once('\n').unwrap().1
+        {
+            let mut old = vec![0; usize::try_from(f.metadata()?.len()).map_err(|_| bad())?];
+            f.read_exact_at(&mut old, 0)?;
+            let mut converted = h.clone().into_bytes();
+            let mut seen = BTreeSet::new();
+            for row in old[meta.len() + columns.len()..].chunks(ROW) {
+                if row.len() != ROW || row[ROW - 1] != b'\n' || crc(&row[..ROW - 2]) != row[ROW - 2]
+                {
+                    return Err(bad());
+                }
+                let (k, a) = parse_row(
+                    std::str::from_utf8(&row[..ROW - 3]).map_err(|_| bad())?,
+                    true,
+                )?;
+                converted.extend(line(&k, &a)?);
+                if !seen.insert(k) {
+                    return Err(bad());
+                }
+            }
+            replace_legacy(&f, path, &old, &converted, ".v0.1.bak")?;
+            drop(reader);
+            drop(f);
+            return Self::open(path);
+        }
         let (expected, headings) = h.split_once('\n').unwrap();
         if prefix != expected.rsplit_once(',').unwrap().0
             || version.is_empty()
@@ -736,17 +869,7 @@ impl Store {
                     return None;
                 }
                 let body = std::str::from_utf8(&row[..len - 3]).ok()?;
-                let id = boundary(body, 1)?;
-                let start = boundary(body, 9)?;
-                let end = boundary(body, 32)?;
-                let k = format!("{}{}", &body[..id], &body[start..end]);
-                let v = body[end..]
-                    .rsplit_once(',')?
-                    .0
-                    .split(',')
-                    .map(str::trim)
-                    .collect::<Vec<_>>();
-                Some((k, Totals::parse(&v)?))
+                parse_row(body, false).ok()
             };
             if let Some((k, a)) = parse() {
                 if store.rows.insert(k, (off, a)).is_some() {
@@ -810,8 +933,8 @@ struct Run {
     baseline: [Option<f64>; 4],
     phase: [f64; 2],
     tokens: [f64; 2],
-    integral: [f64; 11],
-    coverage: [f64; 11],
+    integral: [f64; 12],
+    coverage: [f64; 12],
 }
 impl Run {
     fn server_rates(&mut self, after: [Option<f64>; 4]) {
@@ -869,13 +992,13 @@ impl Run {
             ratio(self.tokens[1], self.phase[1]),
             self.event.counts[2]
                 .filter(|_| !self.partial && self.coverage[10] >= self.last - self.start - 0.001)
-                .and_then(|n| ratio(3.6 * n as f64, self.integral[10])),
+                .and_then(|n| ratio(self.integral[10], 3.6 * n as f64).filter(|x| *x > 0.)),
             self.prompt_ms,
             self.reuse().map(|(c, n)| 100. * c as f64 / n as f64),
         ]
     }
     // Accumulate hardware readings over the observed request interval.
-    fn sample(&mut self, t: f64, next: &Event, values: [Option<f64>; 10]) {
+    fn sample(&mut self, t: f64, next: &Event, values: [Option<f64>; 11]) {
         let dt = t - self.last;
         for i in 0..2 {
             if let (Some(a), Some(b)) = (self.event.counts[i + 1], next.counts[i + 1]) {
@@ -885,9 +1008,10 @@ impl Run {
                 }
             }
         }
-        for (i, v) in values
-            .into_iter()
-            .chain([values[8].zip(values[9]).map(|(c, g)| c + g)])
+        for (i, v) in values[..10]
+            .iter()
+            .copied()
+            .chain([values[8].zip(values[9]).map(|(c, g)| c + g), values[10]])
             .enumerate()
         {
             if let Some(v) = v.filter(|n| n.is_finite() && *n >= 0.) {
@@ -943,6 +1067,8 @@ impl Run {
         for i in 0..11 {
             a.add(i + 4, self.integral[i], self.coverage[i])
         }
+        a.npu_sum += self.integral[11];
+        a.npu_time += self.coverage[11];
         if self.coverage[10] >= elapsed - 0.001 && self.integral[10] > 0. {
             if let Some(n) = self.event.counts[2] {
                 a.add(15, 3.6 * n as f64, self.integral[10])
@@ -967,7 +1093,7 @@ impl Recorder {
         &mut self,
         t: f64,
         event: Option<Event>,
-        values: [Option<f64>; 10],
+        values: [Option<f64>; 11],
     ) -> io::Result<()> {
         let Some(e) = event else {
             self.elapsed = None;
@@ -980,6 +1106,15 @@ impl Recorder {
         let last = self
             .previous
             .replace((e.worker.clone(), t, e.task, e.totals));
+        // Long idle gaps invalidate timing baselines, not the last displayed result.
+        if e.task.is_none()
+            && last
+                .as_ref()
+                .is_some_and(|(w, p, _, _)| w == &e.worker && t > *p && t - *p >= 2.6)
+        {
+            self.run = None;
+            return Ok(());
+        }
         let Some((_, prior_time, prior, totals)) =
             last.filter(|(w, p, _, _)| *w == e.worker && t > *p && t - *p < 2.6)
         else {
@@ -1041,7 +1176,12 @@ impl Recorder {
             self.averages = run.averages();
             if self.store.file.is_some() {
                 let mut fields = run.event.config.clone();
+                if fields.len() != 19 {
+                    return Err(bad());
+                }
+                let extra = fields.split_off(16);
                 fields.extend(self.host.clone());
+                fields.extend(extra);
                 let reason = if e.task.is_none() { &e.reason } else { "" };
                 self.store
                     .update(key(&fields)?, |a| run.finish(a, reason))?;
@@ -1080,7 +1220,7 @@ impl Recorder {
 }
 #[derive(Default)]
 pub struct Live(Recorder);
-pub fn tick(live: &mut Live, t: f64, r: &mut ai::Reading, values: [Option<f64>; 10]) {
+pub fn tick(live: &mut Live, t: f64, r: &mut ai::Reading, values: [Option<f64>; 11]) {
     if !enabled() {
         let _ = live.0.observe(t, r.event.take(), values);
         r.avg = live.0.averages;
@@ -1126,14 +1266,14 @@ mod tests {
         for seconds in [300., 301.] {
             let mut run = Run::default();
             run.event.counts[2] = Some((100. * seconds) as u64);
-            let mut values = [None; 10];
+            let mut values = [None; 11];
             values[8] = Some(50.);
             values[9] = Some(150.);
             run.sample(seconds, &Event::default(), values);
             run.finish(&mut a, if seconds > 300. { "cancelled" } else { "stop" });
         }
         assert_eq!((a.n, a.failed, a.fail[0], a.slow), (2, 1, 1, 1));
-        assert_eq!(a.columns()[25], "1.80000");
+        assert_eq!(a.columns()[25], "0.55556");
         assert_eq!(a.columns()[13], "50.00000");
         assert_eq!(a.columns()[14], "");
     }
@@ -1211,7 +1351,7 @@ fn compact_display_and_distinct_configurations() {
     totals.add(2, 53956., 100.);
     totals.add(15, 2164., 1000.);
     let row = String::from_utf8(line(&first, &totals).unwrap()).unwrap();
-    assert!(row.contains(",108.7,539.6,5,2.16,20,"));
+    assert!(row.contains(",108.7,539.6,5,0.462,"));
     assert!(row.contains(",108.66000,"));
     let h = header();
     let h = h.lines().nth(1).unwrap();
@@ -1228,7 +1368,7 @@ fn idle_preserves_averages_and_new_task_clears_them() {
         totals: [Some(0.); 4],
         ..Default::default()
     };
-    let mut power = [None; 10];
+    let mut power = [None; 11];
     power[8] = Some(50.);
     power[9] = Some(150.);
     let mut send = |t, e: &Event| {
@@ -1247,11 +1387,18 @@ fn idle_preserves_averages_and_new_task_clears_them() {
     let a = send(3., &e);
     assert_eq!(
         a,
-        [Some(160.), Some(25.), Some(0.45), Some(125.), Some(80.)]
+        [
+            Some(160.),
+            Some(25.),
+            Some(400. / 180.),
+            Some(125.),
+            Some(80.)
+        ]
     );
     assert_eq!(send(4., &e), a);
+    assert_eq!(send(60., &e), a);
     e.task = Some(8);
-    assert_eq!(send(5., &e), [None; 5]);
+    assert_eq!(send(61., &e), [None; 5]);
 }
 #[test]
 fn migration_preserves_quoted_names_and_legacy_bytes() -> io::Result<()> {
@@ -1306,12 +1453,12 @@ fn repeated_task_counter_reset_discards_run() {
         counts: [Some(20), Some(20), Some(15)],
         ..Default::default()
     };
-    r.observe(0., Some(e.clone()), [None; 10]).unwrap();
+    r.observe(0., Some(e.clone()), [None; 11]).unwrap();
     e.counts[2] = Some(17);
-    r.observe(1., Some(e.clone()), [None; 10]).unwrap();
+    r.observe(1., Some(e.clone()), [None; 11]).unwrap();
     assert_eq!(r.averages[1], Some(2.));
     e.counts[2] = Some(1);
-    r.observe(2., Some(e), [None; 10]).unwrap();
+    r.observe(2., Some(e), [None; 11]).unwrap();
     assert!(r.run.is_none());
     assert_eq!(r.averages, [None; 5]);
 }
@@ -1323,7 +1470,7 @@ fn short_prompt_before_first_sample_and_elapsed_survive_idle() {
         totals: [Some(0.); 4],
         ..Default::default()
     };
-    let mut watts = [None; 10];
+    let mut watts = [None; 11];
     watts[8] = Some(25.);
     watts[9] = Some(155.);
     rec.observe(0., Some(e.clone()), watts).unwrap();
@@ -1337,7 +1484,7 @@ fn short_prompt_before_first_sample_and_elapsed_survive_idle() {
     rec.observe(2., Some(e.clone()), watts).unwrap();
     rec.observe(4., Some(e), watts).unwrap();
     assert_eq!(rec.elapsed, Some(1.));
-    assert_eq!(rec.averages[2], Some(0.4));
+    assert_eq!(rec.averages[2], Some(2.5));
     assert_eq!(rec.averages[0], Some(500.));
 }
 
@@ -1345,16 +1492,49 @@ fn short_prompt_before_first_sample_and_elapsed_survive_idle() {
 fn multi_batch_prompt_without_metrics() {
     let mut rec = Recorder::default();
     let mut e = Event::default();
-    rec.observe(0., Some(e.clone()), [None; 10]).unwrap();
+    rec.observe(0., Some(e.clone()), [None; 11]).unwrap();
     e.task = Some(7);
     for (t, n, out) in [(1., 2048, 0), (2., 4096, 0), (3., 6144, 0), (4., 8192, 10)] {
         e.counts = [Some(n + out), Some(n), Some(out)];
-        rec.observe(t, Some(e.clone()), [None; 10]).unwrap();
+        rec.observe(t, Some(e.clone()), [None; 11]).unwrap();
         assert_eq!(rec.averages[0], Some(2048.));
     }
     assert_eq!(rec.sampled_prompt, Some(3.));
     assert_eq!(rec.averages[3], None);
     e.task = None;
-    rec.observe(5., Some(e), [None; 10]).unwrap();
+    rec.observe(5., Some(e), [None; 11]).unwrap();
     assert_eq!(rec.averages[0], Some(2048.));
+}
+
+#[test]
+fn format_v2_round_trip() -> io::Result<()> {
+    let mut fields = vec![String::new(); 26];
+    fields[0] = "Example, model".into();
+    fields[10] = "32768".into();
+    fields[23] = "8".into();
+    fields[24] = "20".into();
+    fields[25] = "CUDA0".into();
+    let k = key(&fields)?;
+    let mut a = Totals {
+        npu_sum: 150.,
+        npu_time: 3.,
+        ..Default::default()
+    };
+    a.add(15, 360., 180.);
+    let row = line(&k, &a)?;
+    let body = std::str::from_utf8(&row[..ROW - 3]).unwrap();
+    assert!(body.contains(",0.5,\"32768\","));
+    let (other, stored) = parse_row(body, false)?;
+    assert_eq!(other, k);
+    assert_eq!(line(&other, &stored)?, row);
+    assert_eq!(stored.npu_sum / stored.npu_time, 50.);
+    let (meta, _) = take(&k, 24)?;
+    let (id, rest) = take(meta, 1)?;
+    let old = format!("{id},,,2,0,,,,{rest}{}, ", a.columns().join(","));
+    let (legacy, migrated) = parse_row(&old, true)?;
+    assert!(legacy.starts_with(meta));
+    assert!(String::from_utf8(line(&legacy, &migrated)?)
+        .unwrap()
+        .contains(",0.5,\"32768\","));
+    Ok(())
 }

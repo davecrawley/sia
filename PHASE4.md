@@ -1,4 +1,4 @@
-# SIA Phase 4h · 0.4.8
+# SIA Phase 4i · 0.4.9
 
 Build on Aspirin using the same Rust and Linux development packages as Phase 3. The web viewer is already compiled and embedded. No Java, Node, separate HTTP server or new privileged installation is needed. The existing sia-perf helper remains optional.
 
@@ -48,12 +48,20 @@ The Local AI panel shows request averages in parentheses and retains the last ob
 
 Enable --metrics in the llama.cpp runtime. SIA automatically probes the endpoint for a single loaded worker and retries after a minute if unavailable. SIA_LLAMA_METRICS=1 forces a check each poll. The endpoint must expose cumulative times and token counts. SIA measures from a preceding idle baseline. Prompt timing can appear during generation once token counts match, or at completion. Unseen traffic can affect results. No prompts or responses are saved.
 
+## Hardware and model changes
+
+With Local AI open, switching models keeps earlier throughput curves. A vertical line marks the new model. The viewer clips long labels to their time interval. The last request averages stay in parentheses while idle. Closing the panel clears the local plot.
+
+SIA uses the first Linux accelerator with npu_busy_time_us. Utilization shows the percentage of elapsed time busy and the allocated MiB when reported. Frequencies shows the current clock in GHz. Busy time is system-wide and cannot attribute activity to a model. Missing data stays blank. SIA does not change model placement.
+
+Threads and Prompt threads report explicit llama.cpp arguments. Backend records device names with reported accelerator weights. Unknown settings stay blank. Newly known settings can start a separate row after migration. NPU % uses the observed active intervals with valid readings. NPU percent seconds and NPU seconds preserve this weighted mean across restarts.
+
 ## Reading the CSV
 
-Row 1 holds the format version, minimum compatible version (both 0.1) and creating SIA build. Row 2 contains headings. Skip the first row for a conventional CSV importer. This first version writes only the recognized 0.1 layout. Unknown layouts are refused. Future readers can migrate compatible prefixes and initialize appended optional fields. A breaking change must raise the minimum version.
+Row 1 holds the format version, minimum compatible version (both 0.2) and creating SIA build. Row 2 contains headings. Skip the first row for a conventional CSV importer. Opening an intact 0.1 file for recording validates its checksums and saves a .v0.1.bak copy before conversion. SIA calculates the new energy values from the original totals. The changed units and order require migration. Unknown layouts are refused. Future readers can migrate compatible prefixes and initialize appended optional fields. A breaking change must raise the minimum version.
 
 
-A–E show Identifier, output tok/s, input tok/s, failure percentage and Mtok/kWh. F–I show request count, average response seconds and average input and output lengths. Failure percentages use a 0–100 scale. Empty values mean unavailable. More precise figures appear later. Only the unused Reserve field just before Checksum contains spare spaces, preserving in-place writes without padding visible data.
+A–E show Identifier, output tok/s, input tok/s, failure percentage and kWh/Mtok. F–J show Context, KV K, KV V, Flash and GPU weights %. K–N show request count, average response seconds and average input and output lengths. Failure percentages use a 0–100 scale. Empty values mean unavailable. More precise figures appear later. Only the unused Reserve field just before Checksum contains spare spaces, preserving in-place writes without padding visible data.
 
 The first time recording opens an intact Phase 4b or 4c file it validates the rows, creates a one-time backup alongside it with suffix .phase4b.bak or .phase4c.bak and converts the original. A damaged old row or existing backup blocks conversion. Stop the old recorder and close any spreadsheet editor first. Do not save spreadsheet edits over the statistics file.
 
@@ -75,6 +83,6 @@ The default is ~/sia/model-stats.csv. A native Display checkbox switches recordi
 - SIA polls a single loaded model with one slot about once a second. Start it before the first question. An observed transition into a task and back to idle or another task counts as one request. Mid-task attachment, missing samples, worker changes and very short tasks can cause omissions. Background requests can count. Durations approximate server activity and exclude UI delays. There is no automatic timeout.
 - Failure % covers detected failures only. Duration strictly above 300 seconds and an explicit recognized terminal reason each increment their respective columns but count once together. A stop in Open WebUI can be indistinguishable from normal completion. Individual reason columns stay blank until observed. A zero overall rate does not prove that every answer succeeded.
 - Prompt length includes cached input when reported. Output length is the last observed decoded count, which can undercount the final second. Rates use positive count increments divided by their sampled intervals. Short prompt processing may therefore have no rate. When enabled and available, increasing server token and time totals between idle observations supersede sampled rates for an isolated request. Other traffic in that interval can affect totals.
-- Utilization and power are time weighted across active intervals with data. They include other system activity. Live Mtok/kWh needs both CPU package and GPU power. With recording off, open Power and enable both to see it. CSV energy efficiency uses 3.6 times generated tokens divided by combined joules for requests with complete sampled power. No idle subtraction. Excludes the rest of the system and conversion losses.
+- Utilization and power are time weighted across active intervals with data. They include other system activity. Live kWh/Mtok needs both CPU package and GPU power. CSV energy consumption divides their combined joules by 3.6 times generated tokens for requests with complete sampled power. No idle subtraction. Excludes the rest of the system and conversion losses.
 - Named totals and denominators preserve precision across restarts. Efficiency scaled tokens are output tokens multiplied by 3.6. Prompt ms averages timed requests. Cache reuse is token weighted. Peak context and peak context % are observed maxima. Hide these bookkeeping columns in a spreadsheet. Import comma-delimited with double quote as text delimiter and trim spaces. Edit a copy only.
 - Rows are fixed byte width. Existing rows get a ! marker, changed spans, then a single CRC-6 character. New rows sync immediately. Ordinary updates use OS caching until normal shutdown. Interrupted writes can lose an entire configuration. Checksums detect many errors but offer no recovery guarantee. Invalid checksummed rows are skipped and reusable. Unexpected layouts or oversized fields can stop recording with a terminal diagnostic. Only one writer may lock the file.

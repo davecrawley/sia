@@ -2,6 +2,8 @@ use super::Unit;
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Summary {
     pub limits: u8,
+    #[serde(default)]
+    pub npu_mib: Option<f64>,
     pub status: u32,
     pub mbps: Option<f64>,
     pub ram_known: bool,
@@ -13,6 +15,11 @@ impl Summary {
     }
     pub fn heading(&self, u: Unit, title: &str) -> String {
         let mut s = title.to_string();
+        if u == Unit::Percent {
+            if let Some(m) = self.npu_mib {
+                s += &format!("   NPU allocated {m:.0} MiB");
+            }
+        }
         if u == Unit::Bandwidth {
             if let Some(rate) = self.mbps {
                 s += &format!("   RAM {rate:.0} MB/s");

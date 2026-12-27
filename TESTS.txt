@@ -1,16 +1,18 @@
-SIA 4h (0.4.8), Linux x86_64, Rust 1.93.0
-  cargo fmt --check
-  cargo test --locked                                     79 passed, 1 ignored
-  cargo test --locked --no-default-features               79 passed, 1 ignored
-  cargo test --locked --bin sia delayed_slots_replay -- --ignored --nocapture
-  ./build-web.sh (release WebAssembly, wasm-bindgen 0.2.104)
-  git apply --check and byte comparison with extracted archive against Phase 4g
+SIA 0.4.9 (Phase 4i), Linux x86_64, Rust 1.93.0
+cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked                               83 passed, 1 ignored
+cargo test --locked --no-default-features         83 passed, 1 ignored
+cargo test --locked --bin sia delayed_slots_replay -- --ignored  passed separately
+cargo build --locked --bins                       native debug
+sh build-web.sh                                   release WebAssembly
+python3 tests/live.py target/debug/sia             WebSocket smoke tests
+python3 tests/record.py target/debug/sia /tmp/sia-old
+  /tmp/sia-old was built from the unmodified 0.4.8 source.
+  Verified backup bytes, schema order, migration and restart with a simulated router.
 
-The ignored test uses real HTTP and wall-clock scheduling. Run it separately
-on a quiet system. It passed on the final build. One 500 ms delivery delay
-with 96 decoded tokens per nominal second produced the following rates.
-4g: 96 tok/s, 500 ms delay: [95.4, 96.7, 95.3, 96.8, 63.6, 194.5, 94.6, 97.2, 96.4]
-4h: 96 tok/s, 500 ms delay: [95.1, 96.0, 95.8, 96.1, 95.6, 96.2, 96.1, 96.0, 96.0]
-Deterministic tests cover 96 to 48 tok/s, a stall, missing and reset counters,
-task boundaries and irregular sampling. Live Aspirin, physical GPU and
-native release build were not tested. No browser interaction this round.
+Review covered counter resets, sampling demand, energy units, CSV field order,
+quoted identities, hash continuity, checksum validation, backup, model changes
+and desktop/browser data flow. Fixed an idle timing gap that cleared averages.
+No physical accelerator, real LLM, ARM or native release tests.
+Long prompt recording passed three runs. Chromium UI smoke test blocked by missing executable and HTTP 403 on browser download.

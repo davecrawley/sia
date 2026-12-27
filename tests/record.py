@@ -68,8 +68,11 @@ with tempfile.TemporaryDirectory() as home, HTTPServer(('127.0.0.1', 0), Router)
                         time.sleep(.35)
                         break
                 with path.open() as f:
-                    if not (n == 1 and len(sys.argv)>2):
-                        assert f.readline().startswith("SIA Benchmark,0.1,Minimum compatible,0.1,SIA version,")
+                    if n==1 and len(sys.argv)>2:
+                        if not f.readline().startswith('SIA Benchmark,'):
+                            f.seek(0)
+                    else:
+                        assert f.readline().startswith("SIA Benchmark,0.2,Minimum compatible,0.2,SIA version,")
                     rows = list(csv.DictReader(f))
                 # Old files may lack hardware metadata, yielding a separate key.
                 assert len(rows) in ((1, 2) if n > 1 and len(sys.argv)>2 else (1,))
@@ -85,13 +88,15 @@ with tempfile.TemporaryDirectory() as home, HTTPServer(('127.0.0.1', 0), Router)
                 else:
                     if len(sys.argv)>2:
                         assert any(b.read_bytes()==original for b in path.parent.glob('*.bak'))
-                    assert list(row)[:5] == ['Identifier','Out tok/s','In tok/s','Fail %','Mtok/kWh']
+                    assert list(row)[:5] == ['Identifier','Out tok/s','In tok/s','Fail %','kWh/Mtok']
+                    assert list(row)[5:10]==['Context','KV K','KV V','Flash','GPU weights %']
+                    assert row['Context']=='65536'
                     assert row['Fail %'] == '100'
                     assert row['Runs'] == str(expected)
                     assert row['Identifier'] == 'Qwen3.5-4B-Q4_K_M'
                     assert row['Output tokens'] == '60.00000'
                     if not row['GPU W'].strip():
-                        assert row['Mtok/kWh'] == ''
+                        assert row['kWh/Mtok'] == ''
                     assert len(row['Config hash'])==32
                     assert row['Contributor hash']==''
                     assert float(row['Prompt ms'])==1000*seconds

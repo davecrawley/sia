@@ -22,7 +22,7 @@ Optional environment variables for SIA, read on panel open:
 
 ## Quick check on Aspirin
 
-Open the panel with no loaded model, then send a long coding request in Open WebUI. Confirm that the model name appears and output speed settles after two active samples. Switch models and check that history clears. Collapse the panel to stop polling.
+Open the panel with no loaded model, then send a long coding request in Open WebUI. Confirm that the model name appears and output speed settles after two active samples. Switch models and check that the previous curve remains with a labeled boundary. Collapse the panel to stop polling.
 
 See TESTS.txt for automated checks. The local mock server exercises the router protocol without real model weights or GPU access. See PHASE2.md for system counters and optional permissions.
 

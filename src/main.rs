@@ -242,6 +242,7 @@ fn color(name: &str) -> Color32 {
     match name {
         "CPU" => Color32::from_rgb(244, 67, 54),
         "GPU" => Color32::from_rgb(33, 150, 243),
+        "NPU" => Color32::from_rgb(50, 224, 182),
         "RAM" => Color32::from_rgb(76, 175, 80),
         "VRAM" => Color32::from_rgb(255, 152, 0),
         "VRAM activity (proxy)" => Color32::from_rgb(185, 110, 255),
@@ -1365,18 +1366,17 @@ impl App {
                 .is_some_and(|(w, h)| {
                     (w - width).abs() > 0.5 || (h - controls).abs() > self.prefs.font * 0.75
                 });
-            if cfg!(target_arch = "wasm32")
-                || (reflow && self.font_fit.is_none() && self.startup_checks.is_empty())
+            if plots > 0
+                && (cfg!(target_arch = "wasm32")
+                    || (reflow && self.font_fit.is_none() && self.startup_checks.is_empty()))
             {
-                if plots > 0 {
-                    let min = (self.prefs.font * 5.).max(110.);
-                    let next = (self.prefs.plot_height
-                        + (viewport - scroll.content_size.y) / plots as f32)
-                        .max(min);
-                    if (next - self.prefs.plot_height).abs() >= 1. {
-                        self.prefs.plot_height = next;
-                        ctx.request_repaint();
-                    }
+                let min = (self.prefs.font * 5.).max(110.);
+                let next = (self.prefs.plot_height
+                    + (viewport - scroll.content_size.y) / plots as f32)
+                    .max(min);
+                if (next - self.prefs.plot_height).abs() >= 1. {
+                    self.prefs.plot_height = next;
+                    ctx.request_repaint();
                 }
             }
             // On launch or font release, let wrapped rows settle, then fit the

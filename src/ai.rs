@@ -555,13 +555,13 @@ impl Client {
 
 #[cfg(not(target_arch = "wasm32"))]
 struct Worker {
-    request: SyncSender<(f64, [Option<f64>; 10])>,
+    request: SyncSender<(f64, [Option<f64>; 11])>,
     reply: Receiver<(f64, Reading)>,
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl Worker {
     fn start() -> Self {
-        let (request, rx) = mpsc::sync_channel::<(f64, [Option<f64>; 10])>(1);
+        let (request, rx) = mpsc::sync_channel::<(f64, [Option<f64>; 11])>(1);
         let (tx, reply) = mpsc::sync_channel(1);
         let port = std::env::var("SIA_LLAMA_PORT")
             .ok()
@@ -576,7 +576,7 @@ impl Worker {
                 r.power_missing = [values[8].is_none(), values[9].is_none()];
                 if let (Some(cpu), Some(gpu), Some(rate)) = (values[8], values[9], r.rates[1]) {
                     if cpu + gpu > 0. && rate > 0. {
-                        r.efficiency = Some(3.6 * rate / (cpu + gpu));
+                        r.efficiency = Some((cpu + gpu) / (3.6 * rate));
                     }
                 }
                 record::tick(&mut live, t, &mut r, values);
@@ -591,6 +591,7 @@ impl Worker {
 #[derive(Default, Clone)]
 pub(super) struct Panel {
     reading: Option<Reading>,
+    models: std::collections::VecDeque<(f64, String)>,
     pub(super) history: [RollingSeries; 2],
 }
 #[cfg(not(target_arch = "wasm32"))]
@@ -602,7 +603,7 @@ impl Feed {
         &mut self,
         active: bool,
         seconds: f64,
-        sensors: impl FnOnce() -> [Option<f64>; 10],
+        sensors: impl FnOnce() -> [Option<f64>; 11],
     ) -> Option<(f64, Reading)> {
         if !active {
             self.0 = None;
@@ -622,16 +623,31 @@ pub(super) const COLORS: [Color32; 2] = [
 impl Panel {
     pub fn append(&mut self, capacity: usize, seconds: f64, r: Reading) -> bool {
         let changed = self.reading.as_ref().is_none_or(|old| old.model != r.model);
-        if changed
+        if self.reading.is_none()
             || self.history[0]
                 .points
                 .back()
                 .is_some_and(|p| p[0] >= seconds)
         {
             self.history = std::array::from_fn(|_| RollingSeries::new(capacity));
+            self.models.clear();
+        }
+        // Keep older models visible, with a break so the plot never joins two runs.
+        if !r.model.is_empty() && self.models.back().is_none_or(|(_, name)| name != &r.model) {
+            if let Some([last, _]) = self.history[0].points.back().copied() {
+                for series in &mut self.history {
+                    series.push((last + seconds) * 0.5, f64::NAN);
+                }
+            }
+            self.models.push_back((seconds, r.model.clone()));
         }
         for (series, rate) in self.history.iter_mut().zip(r.rates) {
             series.push(seconds, rate.unwrap_or(f64::NAN))
+        }
+        if let Some([oldest, _]) = self.history[0].points.front() {
+            while self.models.get(1).is_some_and(|(t, _)| t <= oldest) {
+                self.models.pop_front();
+            }
         }
         self.reading = Some(r);
         changed
@@ -680,9 +696,9 @@ impl Panel {
                 [true,true] => "CPU package and GPU power unavailable",
                 [true,false] => "CPU package power unavailable. Check sia-perf --check.",
                 [false,true] => "GPU power unavailable. Check NVML support.",
-                _ => "Output per CPU package and GPU energy. Parentheses show the request average."
+                _ => "CPU package plus GPU energy per million output tokens. Parentheses show the request average."
             };
-            ui.label(format!("{e}{avg} Mtok/kWh")).on_hover_text(why);
+            ui.label(format!("{e}{avg} kWh/Mtok")).on_hover_text(why);
             let prompt = match (r.avg[3], r.sampled_prompt) {
                 (Some(ms),_) => format!("{ms:.0} ms"),
                 (_,Some(seconds)) => format!("≈{seconds:.1} s"),
@@ -748,6 +764,38 @@ impl Panel {
         });
         let frame = *response.transform.frame();
         let painter = ui.painter().with_clip_rect(frame.intersect(ui.clip_rect()));
+        // Clip each caption to its own model interval, below prefill annotations.
+        if self.models.len() > 1 {
+            for (i, (t, name)) in self.models.iter().enumerate() {
+                let x = response.transform.position_from_point_x(*t);
+                let end = self
+                    .models
+                    .get(i + 1)
+                    .map_or(frame.right(), |(next, _)| {
+                        response.transform.position_from_point_x(*next)
+                    })
+                    .min(frame.right());
+                if x >= frame.left() && x < frame.right() {
+                    painter.vline(
+                        x,
+                        frame.y_range(),
+                        egui::Stroke::new(1_f32, Color32::LIGHT_GRAY),
+                    );
+                }
+                let left = x.max(frame.left()) + 4.;
+                if end - left > prefs.font * 2. {
+                    let pos = egui::pos2(left, frame.top() + prefs.font * 1.4);
+                    let clip = egui::Rect::from_min_max(pos, egui::pos2(end, frame.bottom()));
+                    painter.with_clip_rect(clip).text(
+                        pos,
+                        egui::Align2::LEFT_TOP,
+                        name,
+                        egui::FontId::proportional(prefs.font),
+                        Color32::LIGHT_GRAY,
+                    );
+                }
+            }
+        }
         let mut right = frame.left();
         for [time, value] in peaks {
             let x = response.transform.position_from_point_x(time);
@@ -988,7 +1036,7 @@ fn ai_readout_renders_and_old_preferences_load() {
         .join(" ");
     for label in [
         "Test model",
-        "Mtok/kWh",
+        "kWh/Mtok",
         "Prompt",
         "Response",
         "320.0 tok/s",
@@ -1219,4 +1267,21 @@ fn output_never_crosses_request_or_counter_boundaries() {
     assert_eq!(read("b", 6000, Some(250)), None);
     assert_eq!(read("b", 11000, Some(500)), None);
     assert_eq!(read("b", 12000, Some(600)), Some(100.));
+}
+
+#[test]
+fn history_across_models() {
+    let mut p = Panel::default();
+    let r = |m: &str| Reading {
+        model: m.into(),
+        rates: [None, Some(12.)],
+        ..Default::default()
+    };
+    p.append(4, 1., r("A"));
+    p.append(4, 2., r("B"));
+    assert_eq!(p.history[1].points[0], [1., 12.]);
+    assert!(p.history[1].points[1][1].is_nan());
+    assert_eq!(p.models.len(), 2);
+    p.append(4, 0., r("B"));
+    assert_eq!(p.models.len(), 1);
 }
