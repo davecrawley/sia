@@ -515,6 +515,7 @@ fn display_order(m: &ViewMetric) -> (u8, &str) {
 
 struct App {
     paused: Option<inspect::Snapshot>,
+    diagnostics: [RollingSeries; 4],
     warnings: VecDeque<(f64, u8)>,
     export_message: String,
     ai: ai::Panel,
@@ -550,6 +551,7 @@ impl App {
     fn new(capacity: usize, sample_hz: f64, prefs: Preferences) -> Self {
         let app = Self {
             paused: None,
+            diagnostics: std::array::from_fn(|_| RollingSeries::new(capacity)),
             warnings: Default::default(),
             export_message: String::new(),
             ai: Default::default(),
@@ -1091,17 +1093,36 @@ impl App {
         }
         if self.prefs.ai_open {
             self.collapsed(ui, &mut pending);
-            if section_header(ui, "Local AI (tok/s)", true) {
+            let mut title = String::from("Local AI (tok/s)");
+            if let Some(rate) = self.monitor.rates[3] {
+                title += &format!("   llama major faults {rate:.0}/s");
+                if self.monitor.warning {
+                    title += "   ! Sustained paging";
+                }
+            }
+            if section_header(ui, &title, true) {
                 self.prefs.ai_open = false;
                 self.ai = Default::default();
                 self.font_fit = Some(1);
                 ui.ctx().request_repaint();
             } else {
-                plots.push((
-                    GRAPHS.len(),
-                    self.ai.show(ui, &mut self.prefs, height, xmin, xmax),
-                    0.0,
-                ));
+                let transform = self.ai.show(ui, &mut self.prefs, height, xmin, xmax);
+                // Keep a narrow warning strip visible after throughput recovers.
+                let frame = *transform.frame();
+                let paint = ui.painter().with_clip_rect(frame.intersect(ui.clip_rect()));
+                for &(t, flags) in self.warnings.iter().rev().take_while(|(t, _)| *t >= xmin) {
+                    if flags & 32 != 0 {
+                        let x = transform.position_from_point_x(t);
+                        let left =
+                            transform.position_from_point_x(t - self.sample_period.as_secs_f64());
+                        paint.hline(
+                            left..=x,
+                            frame.top() + 2.,
+                            egui::Stroke::new(4_f32, Color32::LIGHT_RED),
+                        );
+                    }
+                }
+                plots.push((GRAPHS.len(), transform, 0.0));
             }
         } else {
             pending.push((GRAPHS.len() + 3, "Local AI (tok/s)".into()));

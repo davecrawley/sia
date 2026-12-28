@@ -36,3 +36,26 @@ cargo build --release --locked --bins
 ```
 
 The packaged viewer is ready to use. Regeneration requires the wasm32-unknown-unknown target and matching wasm-bindgen CLI. See [TESTS.txt](TESTS.txt) for versions and integration checks. The browser smoke test uses Playwright, Pillow and Chromium.
+
+## Diagnosing slow token generation (0.4.10)
+
+Open Bandwidth, Resource Pressure and Local AI together. Hover over each panel
+for historical rates. Pause and export to compare them with output tok/s.
+
+- Bandwidth shows disk reads and writes in decimal MB/s across monitored whole
+  drives. The per-drive percentage still uses combined traffic where capacity
+  is known. The absolute rates reuse the same 512-byte sector counters.
+- Resource Pressure shows system major page faults per second. Memory wait
+  is the fraction of time at least one task was stalled on memory. Memory full
+  stall measures time all non-idle tasks were stalled. Both come from Linux PSI.
+- Local AI sums major faults across readable llama-server processes on this
+  host, including other models and routers. Discovery runs every ten seconds
+  while AI monitoring is requested. A red strip marks intervals where the
+  sampled rate has stayed at or above 100/s for at least two seconds.
+  This heuristic can also trigger during normal model loading. Sustained
+  faults alongside heavy reads and falling throughput suggest paging.
+  They do not identify which file was read or prove swap use.
+
+Window exports include absolute rates for open panels with samples.
+The model benchmark CSV is unchanged. Refresh existing browser tabs after
+upgrading so the bundled viewer matches the host's binary sample format.

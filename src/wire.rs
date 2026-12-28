@@ -92,8 +92,17 @@ impl App {
         self.monitor = sample.summary.clone();
         if self.seconds > sample.seconds {
             self.warnings.clear();
+            for s in &mut self.diagnostics {
+                s.points.clear();
+            }
+        }
+        for (series, value) in self.diagnostics.iter_mut().zip(self.monitor.rates) {
+            if let Some(v) = value {
+                series.push(sample.seconds, v);
+            }
         }
         let flags = self.monitor.limits
+            | if self.monitor.warning { 32 } else { 0 }
             | if self.monitor.status & 8 != 0 { 1 } else { 0 }
             | if self.monitor.status & 1 != 0 { 8 } else { 0 }
             | if self.monitor.status & 6 != 0 { 16 } else { 0 };

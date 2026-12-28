@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
+mod faults;
 mod perf;
 pub mod ram;
 
@@ -22,6 +23,7 @@ struct Poll<'a> {
     hidden: &'a BTreeSet<String>,
     metrics: &'a [Sensor],
     rows: Vec<Row>,
+    disk_mbps: Option<[f64; 2]>,
 }
 impl Poll<'_> {
     fn add(&mut self, unit: Unit, id: &str, name: &str, help: &str, default_on: bool) -> bool {
@@ -124,19 +126,20 @@ fn nvme_capacity(dev: &Path) -> Option<f64> {
     }
     None
 }
-fn block_stat(s: &str) -> Option<(u64, u64)> {
+fn block_stat(s: &str) -> Option<(u64, u64, u64)> {
     let mut v = s.split_whitespace();
     let r = v.nth(2)?.parse::<u64>().ok()?;
     let w = v.nth(3)?.parse().ok()?;
-    Some((v.nth(2)?.parse().ok()?, r.checked_add(w)?))
+    Some((v.nth(2)?.parse().ok()?, r, w))
 }
-fn activity(prev: (u64, u64), now: (u64, u64), dt: f64) -> Option<(f64, f64)> {
+fn activity(prev: (u64, u64, u64), now: (u64, u64, u64), dt: f64) -> Option<(f64, f64, f64)> {
     if dt <= 0. {
         return None;
     }
     Some((
         (now.0.checked_sub(prev.0)? as f64 / 10. / dt).min(100.),
         now.1.checked_sub(prev.1)? as f64 * 512. / dt,
+        now.2.checked_sub(prev.2)? as f64 * 512. / dt,
     ))
 }
 struct Disk {
@@ -144,7 +147,7 @@ struct Disk {
     name: String,
     cap: Option<f64>,
     serial: Option<String>,
-    last: Option<(Instant, (u64, u64))>,
+    last: Option<(Instant, (u64, u64, u64))>,
 }
 impl Disk {
     fn sample(&mut self, id: &str, p: &mut Poll, now: Instant) {
@@ -167,7 +170,8 @@ impl Disk {
             )
         });
         let old = self.last.take();
-        if !b && !t {
+        let raw = self.cap.map_or(p.prefs.open[1], |_| t);
+        if !b && !t && !raw {
             return;
         }
         // A newly inserted card may inherit the old device name.
@@ -177,22 +181,28 @@ impl Disk {
         if let Some(v) = read(self.path.join("stat")).and_then(|s| block_stat(&s)) {
             self.last = Some((now, v));
             if let Some((at, prev)) = old {
-                if let Some((used, rate)) = activity(prev, v, now.duration_since(at).as_secs_f64())
+                if let Some((used, reads, writes)) =
+                    activity(prev, v, now.duration_since(at).as_secs_f64())
                 {
+                    if raw {
+                        let sum = p.disk_mbps.get_or_insert([0.; 2]);
+                        sum[0] += reads / 1e6;
+                        sum[1] += writes / 1e6;
+                    }
                     if b {
                         p.put(&busy, used)
                     }
                     if let Some(cap) = self.cap.filter(|_| t) {
-                        p.put(&bw, rate * 100. / cap)
+                        p.put(&bw, (reads + writes) * 100. / cap)
                     }
                 }
             }
         }
     }
 }
-fn psi(s: &str) -> Option<u64> {
+fn psi(s: &str, kind: &str) -> Option<u64> {
     s.lines()
-        .find(|l| l.starts_with("some "))?
+        .find(|l| l.starts_with(kind))?
         .split_whitespace()
         .find_map(|s| s.strip_prefix("total="))?
         .parse()
@@ -200,8 +210,12 @@ fn psi(s: &str) -> Option<u64> {
 }
 #[derive(Default)]
 pub struct Monitor {
+    faults: faults::Faults,
+    rates: [Option<f64>; 4],
+    warning: bool,
     scan: Option<Instant>,
     disks: BTreeMap<String, Disk>,
+    memory_full: Option<(Instant, u64)>,
     pressure: [Option<(Instant, u64)>; 3],
     package: Vec<PathBuf>,
     energy: Option<(Instant, Vec<u64>)>,
@@ -292,10 +306,19 @@ impl Monitor {
             hidden,
             metrics,
             rows: vec![],
+            disk_mbps: None,
         };
         for (id, disk) in &mut self.disks {
             disk.sample(id, &mut p, now)
         }
+        let (system, llama, warning) = self.faults.poll(now, prefs.open[3], prefs.ai_open);
+        self.rates = [
+            p.disk_mbps.map(|v| v[0]),
+            p.disk_mbps.map(|v| v[1]),
+            system,
+            llama,
+        ];
+        self.warning = warning;
         for (slot, (file, name)) in self.pressure.iter_mut().zip([
             ("cpu", "CPU wait"),
             ("memory", "Memory wait"),
@@ -303,28 +326,46 @@ impl Monitor {
         ]) {
             let path = format!("/proc/pressure/{file}");
             let id = format!("wait.{file}");
-            let prev = slot.take();
-            if Path::new(&path).exists()
+            let exists = Path::new(&path).exists();
+            let some = exists
                 && p.add(
                     Unit::Pressure,
                     &id,
                     name,
-                    "Time at least one task stalled",
+                    "Linux PSI: time at least one task stalled",
                     true,
-                )
-            {
-                if let Some(total) = read(path).and_then(|s| psi(&s)) {
+                );
+            let full = exists
+                && file == "memory"
+                && p.add(
+                    Unit::Pressure,
+                    "wait.memory.full",
+                    "Memory full stall",
+                    "Linux PSI: time all non-idle tasks stalled on memory",
+                    true,
+                );
+            // Both categories use the same kernel snapshot and elapsed time.
+            let data = if some || full { read(path) } else { None };
+            let mut sample =
+                |slot: &mut Option<(Instant, u64)>, enabled: bool, key: &str, kind: &str| {
+                    let previous = slot.take();
+                    if !enabled {
+                        return;
+                    }
+                    let Some(total) = data.as_deref().and_then(|s| psi(s, kind)) else {
+                        return;
+                    };
                     *slot = Some((now, total));
-                    if let Some((at, v)) = prev {
-                        if let Some(delta) = total.checked_sub(v) {
-                            p.put(
-                                &id,
-                                (delta as f64 / 1e4 / now.duration_since(at).as_secs_f64())
-                                    .min(100.),
-                            )
+                    if let Some((at, v)) = previous {
+                        let dt = now.duration_since(at).as_secs_f64();
+                        if let Some(delta) = total.checked_sub(v).filter(|_| dt > 0.) {
+                            p.put(key, (delta as f64 / 1e4 / dt).min(100.));
                         }
                     }
-                }
+                };
+            sample(slot, some, &id, "some ");
+            if file == "memory" {
+                sample(&mut self.memory_full, full, "wait.memory.full", "full ");
             }
         }
         let prev = self.energy.take();
@@ -367,6 +408,8 @@ impl Monitor {
     }
     pub fn summary(&self) -> super::Summary {
         super::Summary {
+            rates: self.rates,
+            warning: self.warning,
             limits: 0,
             npu_mib: None,
             status: self.status,
@@ -406,9 +449,10 @@ mod tests {
     fn high_busy_low_throughput() {
         let old = block_stat("0 0 100 0 0 0 200 0 0 10 0").unwrap();
         let new = block_stat("0 0 1100 0 0 0 1200 0 0 1970 0").unwrap();
-        let (busy, bytes) = activity(old, new, 2.).unwrap();
+        let (busy, reads, writes) = activity(old, new, 2.).unwrap();
         assert_eq!(busy, 98.);
-        assert_eq!(bytes * 100. / 100e6, 0.512);
+        assert_eq!(reads, 256000.);
+        assert_eq!((reads + writes) * 100. / 100e6, 0.512);
         assert!(activity(new, old, 1.).is_none());
         assert!(activity(old, new, 0.).is_none());
         assert!(block_stat("1 2").is_none());
@@ -428,6 +472,7 @@ mod tests {
             prefs: &prefs,
             hidden: &hidden,
             rows: vec![],
+            disk_mbps: None,
             metrics: &[],
         };
         disk.sample("mmcblk0", &mut p, Instant::now());
@@ -439,6 +484,7 @@ mod tests {
             prefs: &prefs,
             hidden: &hidden,
             rows: vec![],
+            disk_mbps: None,
             metrics: &[],
         };
         assert!(!p.add(Unit::Bandwidth, "b", "SD card", "", true));
@@ -446,12 +492,13 @@ mod tests {
         assert!(p.add(Unit::Bandwidth, "b", "RAM traffic", "", true));
     }
     #[test]
-    fn pressure_uses_some() {
+    fn pressure_categories() {
+        assert_eq!(psi("some total=4\nfull total=2", "full "), Some(2));
         assert_eq!(
-            psi("some avg10=1.0 total=123\nfull avg10=0 total=0"),
+            psi("some avg10=1.0 total=123\nfull avg10=0 total=0", "some "),
             Some(123)
         );
-        assert_eq!(psi("full total=5"), None);
+        assert_eq!(psi("full total=5", "some "), None);
     }
     #[test]
     fn thermal_and_generic_are_distinct() {
@@ -498,6 +545,7 @@ fn card_poll_restarts_after_fold_or_replacement() {
         prefs: &prefs,
         hidden: &hidden,
         rows: vec![],
+        disk_mbps: None,
         metrics: &[],
     };
     fs::write(path.join("diskseq"), "42").unwrap();
@@ -509,6 +557,7 @@ fn card_poll_restarts_after_fold_or_replacement() {
     disk.sample("mmcblk0", &mut p, start + Duration::from_secs(2));
     assert_eq!(p.rows[0].value, Some(98.));
     assert_eq!(p.rows[1].value, Some(0.512));
+    assert_eq!(p.disk_mbps, Some([0.256, 0.256]));
     assert_eq!(p.rows[0].name, p.rows[1].name);
     let closed = Preferences {
         open: [false; 6],

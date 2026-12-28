@@ -5,6 +5,7 @@ pub struct Snapshot {
     metrics: Vec<ViewMetric>,
     ai: ai::Panel,
     summary: Summary,
+    diagnostics: [RollingSeries; 4],
     warnings: VecDeque<(f64, u8)>,
     seconds: f64,
 }
@@ -154,6 +155,24 @@ impl App {
                     }
                 }
             }
+            // Only add absolute rates on the hovered panel to keep linked labels compact.
+            if index == hover {
+                let top = tr.value_from_position(frame.left_top()).y;
+                let rate = |i: usize| nearest(&self.diagnostics[i], x);
+                let caption = match *index {
+                    1 => rate(0)
+                        .zip(rate(1))
+                        .map(|(r, w)| format!("Disk R {r:.1} W {w:.1} MB/s")),
+                    3 => rate(2).map(|v| format!("Major faults {v:.0}/s")),
+                    i if i == GRAPHS.len() => {
+                        rate(3).map(|v| format!("llama major faults {v:.0}/s"))
+                    }
+                    _ => None,
+                };
+                if let Some(text) = caption {
+                    labels.push((top, text, Color32::WHITE));
+                }
+            }
             paint_labels(ui, tr, frame, x, first.then_some(*heading_end), labels);
             first = false;
         }
@@ -242,6 +261,7 @@ impl App {
                 metrics: self.metrics.clone(),
                 ai: self.ai.clone(),
                 summary: self.monitor.clone(),
+                diagnostics: self.diagnostics.clone(),
                 warnings: self.warnings.clone(),
                 seconds: self.seconds,
             });
@@ -258,6 +278,7 @@ impl App {
             swap(&mut s.metrics, &mut self.metrics);
             swap(&mut s.ai, &mut self.ai);
             swap(&mut s.summary, &mut self.monitor);
+            swap(&mut s.diagnostics, &mut self.diagnostics);
             swap(&mut s.warnings, &mut self.warnings);
             swap(&mut s.seconds, &mut self.seconds);
         }
@@ -300,6 +321,24 @@ impl App {
                 if self.prefs.ai_lines[i] {
                     cols.push((name.to_string(), &ai.history[i], 1.));
                 }
+            }
+        }
+        // Absolute rates have different units from the percentage traces.
+        let extra = self
+            .paused
+            .as_ref()
+            .map_or(&self.diagnostics, |s| &s.diagnostics);
+        for ((name, open), series) in [
+            ("Disk read MB/s", self.prefs.open[1]),
+            ("Disk write MB/s", self.prefs.open[1]),
+            ("Major faults/s", self.prefs.open[3]),
+            ("llama-server major faults/s", self.prefs.ai_open),
+        ]
+        .into_iter()
+        .zip(extra)
+        {
+            if open && series.points.back().is_some_and(|v| v[0] >= start) {
+                cols.push((name.to_owned(), series, 1.));
             }
         }
         let mut out = "Elapsed s".to_owned();
@@ -423,4 +462,24 @@ fn warnings_are_specific_to_interval_and_resource() {
     assert_eq!(reason_at(&w, 7., "GPU"), None);
     assert_eq!(reason_at(&w, 8., "CPU"), Some("CPU thermal limit"));
     assert_eq!(reason_at(&w, 9., "CPU"), Some("Undervoltage"));
+}
+
+#[test]
+fn absolute_rates_follow_pause_and_open_panels() {
+    let mut app = App::new(120, 1., Preferences::default());
+    app.prefs.open = [false, true, false, true, false, false];
+    app.prefs.ai_open = true;
+    app.prefs.ai_lines = [false; 2];
+    app.seconds = 10.;
+    for (s, v) in app.diagnostics.iter_mut().zip([1500., 4., 7000., 6518.]) {
+        s.push(10., v);
+    }
+    app.pause();
+    app.diagnostics[3].push(11., 0.);
+    app.seconds = 11.;
+    let csv = app.window_csv();
+    assert!(csv.contains("Disk read MB/s"));
+    assert!(csv.ends_with("10.000000,1500,4,7000,6518\n"));
+    app.prefs.open[1] = false;
+    assert!(!app.window_csv().contains("Disk read"));
 }

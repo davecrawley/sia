@@ -1,6 +1,11 @@
 use super::Unit;
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Summary {
+    // Aggregate disk read/write MB/s, global and llama-server major faults/s.
+    #[serde(default)]
+    pub rates: [Option<f64>; 4],
+    #[serde(default)]
+    pub warning: bool,
     pub limits: u8,
     #[serde(default)]
     pub npu_mib: Option<f64>,
@@ -11,7 +16,7 @@ pub(super) struct Summary {
 }
 impl Summary {
     pub fn has_ram_rate(&self) -> bool {
-        self.mbps.is_some()
+        self.mbps.is_some() || self.rates[0].is_some()
     }
     pub fn heading(&self, u: Unit, title: &str) -> String {
         let mut s = title.to_string();
@@ -23,6 +28,16 @@ impl Summary {
         if u == Unit::Bandwidth {
             if let Some(rate) = self.mbps {
                 s += &format!("   RAM {rate:.0} MB/s");
+            }
+        }
+        if u == Unit::Bandwidth {
+            if let [Some(r), Some(w), ..] = self.rates {
+                s += &format!("   Disk R {r:.1} W {w:.1} MB/s");
+            }
+        }
+        if u == Unit::Pressure {
+            if let Some(rate) = self.rates[2] {
+                s += &format!("   Major faults {rate:.0}/s");
             }
         }
         for (unit, bit, label) in [
