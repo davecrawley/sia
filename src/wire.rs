@@ -101,11 +101,7 @@ impl App {
                 series.push(sample.seconds, v);
             }
         }
-        let flags = self.monitor.limits
-            | if self.monitor.warning { 32 } else { 0 }
-            | if self.monitor.status & 8 != 0 { 1 } else { 0 }
-            | if self.monitor.status & 1 != 0 { 8 } else { 0 }
-            | if self.monitor.status & 6 != 0 { 16 } else { 0 };
+        let flags = alerts::flags(&self.monitor) | if self.monitor.warning { 32 } else { 0 };
         if flags != 0 {
             self.warnings.push_back((sample.seconds, flags));
         }

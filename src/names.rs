@@ -82,6 +82,10 @@ impl Topology {
             "gpu.clock.sm" => "GPU compute".into(),
             "gpu.clock.memory" => "VRAM".into(),
             "gpu.clock.video" => "GPU video".into(),
+            "cpu.frequency" if raw == "CPU" || raw.starts_with("CPU [") => raw.into(),
+            "sensor.temperature" if chip.contains("cpu_thermal") || raw == "cpu_thermal" => {
+                "CPU".into()
+            }
             "cpu.frequency" => {
                 let id = d.entity_id.rsplit(':').next().and_then(|n| n.parse().ok());
                 id.and_then(|n| self.logical.get(&n))

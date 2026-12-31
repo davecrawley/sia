@@ -9,7 +9,7 @@ use std::{
 
 const HELPER: &str = "/usr/local/libexec/sia-perf";
 
-struct Helper(Child);
+pub(super) struct Helper(Child);
 impl Drop for Helper {
     fn drop(&mut self) {
         drop(self.0.stdin.take());
@@ -19,11 +19,14 @@ impl Drop for Helper {
 }
 impl Helper {
     fn start() -> Option<Self> {
+        Self::launch("--pipe")
+    }
+    pub(super) fn launch(mode: &str) -> Option<Self> {
         if !cfg!(target_os = "linux") || !Path::new(HELPER).is_file() {
             return None;
         }
         Command::new(HELPER)
-            .arg("--pipe")
+            .arg(mode)
             .env_clear()
             .current_dir("/")
             .stdin(Stdio::piped())
@@ -34,7 +37,7 @@ impl Helper {
             .map(Self)
     }
     #[cfg(target_os = "linux")]
-    fn read(&mut self, mask: u8) -> Option<Values> {
+    pub(super) fn read(&mut self, mask: u8) -> Option<Values> {
         use std::os::fd::AsRawFd;
         self.0.stdin.as_mut()?.write_all(&[mask]).ok()?;
         let pipe = self.0.stdout.as_mut()?;
@@ -72,7 +75,7 @@ impl Helper {
         }))
     }
     #[cfg(not(target_os = "linux"))]
-    fn read(&mut self, _: u8) -> Option<Values> {
+    pub(super) fn read(&mut self, _: u8) -> Option<Values> {
         None
     }
 }

@@ -12,6 +12,8 @@ use wire::{Frame, Interest, Schema};
 mod browser;
 #[cfg(target_arch = "wasm32")]
 use crate as sia;
+#[path = "alerts.rs"]
+mod alerts;
 #[path = "inspect.rs"]
 mod inspect;
 #[cfg(not(target_arch = "wasm32"))]
@@ -492,7 +494,8 @@ impl PlotKey {
 }
 
 fn is_core(m: &ViewMetric) -> bool {
-    m.descriptor.metric_id == "cpu.frequency" || m.name.contains("Core ")
+    (m.descriptor.metric_id == "cpu.frequency" && !m.name.starts_with("CPU"))
+        || m.name.contains("Core ")
 }
 
 fn display_order(m: &ViewMetric) -> (u8, &str) {
@@ -608,7 +611,16 @@ impl App {
         let secs = self.start.elapsed().as_secs();
         let mut stats = uptime(secs);
         let mut readings = PRIMARY
+            .into_iter()
+            .filter(|(_, id)| {
+                self.metrics.is_empty()
+                    || self
+                        .metrics
+                        .iter()
+                        .any(|m| m.available() && m.descriptor.metric_id == *id)
+            })
             .map(|(name, id)| format!("{name}: {}", self.latest(id)))
+            .collect::<Vec<_>>()
             .join("  ");
         let budget = ui.available_width() - font.size;
         if width(&stats) + width(&readings) > budget {
@@ -626,6 +638,9 @@ impl App {
                 && m.descriptor.unit == Unit::Percent
                 && !PRIMARY.iter().any(|(_, id)| *id == m.descriptor.metric_id)
             {
+                if m.descriptor.metric_id.starts_with("v3d.") && !m.visible {
+                    continue;
+                }
                 if let Some(value) = m.series.last_y().filter(|v| v.is_finite()) {
                     let next = format!("{readings}  {}: {value:.0}%", m.name);
                     if width(&next) <= remaining {
@@ -658,7 +673,16 @@ impl App {
         if left.size().x + right.size().x > budget {
             right = text(
                 PRIMARY
+                    .into_iter()
+                    .filter(|(_, id)| {
+                        self.metrics.is_empty()
+                            || self
+                                .metrics
+                                .iter()
+                                .any(|m| m.available() && m.descriptor.metric_id == *id)
+                    })
                     .map(|(name, id)| format!("{name}: {}", self.latest(id)))
+                    .collect::<Vec<_>>()
                     .join("  "),
             );
         }
@@ -830,7 +854,11 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = self.prefs.font;
             for (id, title) in pending.drain(..) {
-                if section_header(ui, &title, false) {
+                let clicked = section_header(ui, &title, false);
+                if id == 5 {
+                    self.notices(ui, None);
+                }
+                if clicked {
                     if id == GRAPHS.len() + 3 {
                         self.prefs.ai_open = true;
                     } else if id < GRAPHS.len() {
@@ -846,10 +874,23 @@ impl App {
     }
 
     // Draw in visual order while keeping stable preference indices for existing profiles.
+    // Use advertised support, never a zero value or a temporarily missing sample.
+    fn supported(&self, i: usize) -> bool {
+        self.metrics.is_empty()
+            || self
+                .metrics
+                .iter()
+                .any(|m| m.available() && m.descriptor.unit == GRAPHS[i].0)
+    }
+    fn plot_count(&self) -> usize {
+        (0..6)
+            .filter(|&i| self.prefs.open[i] && self.supported(i))
+            .count()
+            + usize::from(self.prefs.ai_open)
+    }
     fn graphs(&mut self, ui: &mut egui::Ui, viewport: f32) {
         let size = ui.ctx().screen_rect().size();
-        let count =
-            self.prefs.open.iter().filter(|v| **v).count() + usize::from(self.prefs.ai_open);
+        let count = self.plot_count();
         // Only a manual resize redistributes vertical space. After a fold,
         // wait for the window manager to supply the new baseline.
         if self.prefs.plot_height <= 0. {
@@ -886,13 +927,22 @@ impl App {
             DISPLAY_ORDER
                 .into_iter()
                 .rev()
-                .find(|&i| self.prefs.open[i])
+                .find(|&i| self.prefs.open[i] && self.supported(i))
         };
         let mut seen = BTreeSet::new();
         let xmax = self.seconds.max(self.prefs.window);
         let xmin = xmax - self.prefs.window;
         for i in DISPLAY_ORDER {
             let (unit, title) = GRAPHS[i];
+            if !self.supported(i) {
+                continue;
+            }
+            let raw = unit == Unit::Bandwidth
+                && self
+                    .metrics
+                    .iter()
+                    .any(|m| m.descriptor.metric_id.starts_with("rate."));
+            let title = if raw { "Bandwidth (MB/s)" } else { title };
             let share = self.prefs.open[5] && unit == Unit::Celsius;
             if !self.prefs.open[i] {
                 pending.push((i, self.monitor.heading(unit, title)));
@@ -913,7 +963,7 @@ impl App {
             }
             let mut low = f64::INFINITY;
             let mut high = f64::NEG_INFINITY;
-            if matches!(unit, Unit::Percent | Unit::Bandwidth | Unit::Pressure) {
+            if !raw && matches!(unit, Unit::Percent | Unit::Bandwidth | Unit::Pressure) {
                 (low, high) = (0., 100.);
             } else {
                 for m in lines().filter(|m| !self.hidden_names.contains(&m.name)) {
@@ -926,6 +976,10 @@ impl App {
                 }
                 if !low.is_finite() {
                     (low, high) = (0., 1.);
+                }
+                if raw {
+                    low = 0.;
+                    high = (high * 1.1).max(0.1);
                 }
                 if unit == Unit::Hertz {
                     let pad = ((high - low) * 0.1).max(0.05);
@@ -955,7 +1009,7 @@ impl App {
                 .custom_y_axes(vec![AxisHints::new_y()
                     .min_thickness(font * 1.65)
                     .label_spacing(font * 1.5..=font * 1.5 + 1.)]);
-            if matches!(unit, Unit::Percent | Unit::Bandwidth | Unit::Pressure) {
+            if !raw && matches!(unit, Unit::Percent | Unit::Bandwidth | Unit::Pressure) {
                 // Use quarter-scale ticks even when automatic tick spacing would hide them.
                 let major = if height - font * 1.6 >= font * 6. {
                     25
@@ -1036,8 +1090,16 @@ impl App {
                 p.set_plot_bounds(PlotBounds::from_min_max([xmin, low], [xmax, high]));
                 for m in lines() {
                     if !self.hidden_names.contains(&m.name) {
-                        if unit == Unit::Percent && !self.warnings.is_empty() {
-                            inspect::highlight(p, m, &self.warnings, xmin, self.prefs.line_width);
+                        if matches!(unit, Unit::Percent | Unit::Hertz) && !self.warnings.is_empty()
+                        {
+                            inspect::highlight(
+                                p,
+                                m,
+                                &self.warnings,
+                                xmin,
+                                self.prefs.line_width,
+                                self.prefs.effective,
+                            );
                         }
                         m.series.draw(
                             p,
@@ -1089,6 +1151,9 @@ impl App {
             }
             frame.min.y = overlay.cursor().top() - 5.;
             key.show(ui, frame, i, &entries, &mut self.hidden_names);
+            if unit == Unit::Hertz {
+                self.notices(ui, Some(frame));
+            }
             plots.push((i, response.transform, overlay.min_rect().right()));
         }
         if self.prefs.ai_open {
@@ -1134,7 +1199,7 @@ impl App {
     fn settings(&mut self, ui: &mut egui::Ui, pending: &mut Vec<(usize, String)>) {
         let mut cores = BTreeMap::new();
         for (i, m) in self.metrics.iter().enumerate() {
-            if is_core(m) {
+            if m.available() && is_core(m) {
                 let row = cores.entry(m.name.clone()).or_insert([None, None]);
                 row[usize::from(m.descriptor.unit == Unit::Hertz)] = Some(i);
             }
@@ -1192,16 +1257,28 @@ impl App {
                     });
                 }
                 1 => {
+                    if app.monitor.firmware_missing {
+                        ui.label("Pi firmware unavailable · check sia-perf and /dev/vcio access");
+                    }
                     for i in DISPLAY_ORDER {
                         let (unit, title) = GRAPHS[i];
-                        if matches!(unit, Unit::Bandwidth | Unit::Pressure | Unit::Watts)
-                            && !app
-                                .metrics
-                                .iter()
-                                .any(|m| m.available() && m.descriptor.unit == unit)
+                        if !app
+                            .metrics
+                            .iter()
+                            .any(|m| m.available() && !is_core(m) && m.descriptor.unit == unit)
                         {
                             continue;
                         }
+                        let title = if unit == Unit::Bandwidth
+                            && app
+                                .metrics
+                                .iter()
+                                .any(|m| m.descriptor.metric_id.starts_with("rate."))
+                        {
+                            "Bandwidth (MB/s)"
+                        } else {
+                            title
+                        };
                         ui.horizontal_wrapped(|ui| {
                             ui.label(title);
                             let mut sensors: Vec<_> = app
@@ -1225,15 +1302,24 @@ impl App {
                             if unit == Unit::Pressure {
                                 app.monitor.numbers(ui, &mut app.prefs.diagnostics);
                             }
-                            if unit == Unit::Hertz {
+                            if unit == Unit::Hertz
+                                && app.metrics.iter().any(|m| {
+                                    m.available() && m.descriptor.metric_id == "gpu.clock.memory"
+                                })
+                            {
                                 ui.checkbox(&mut app.prefs.effective, "Effective VRAM clock (×2)");
                             }
                         });
                     }
                 }
                 _ => {
+                    let present: [bool; 2] =
+                        std::array::from_fn(|i| cores.values().any(|r| r[i].is_some()));
                     ui.horizontal_wrapped(|ui| {
                         for (col, label) in ["Temperatures", "Frequencies"].iter().enumerate() {
+                            if !present[col] {
+                                continue;
+                            }
                             ui.label(*label);
                             for (button, state) in [("All", true), ("None", false)] {
                                 if ui.button(button).clicked() {
@@ -1255,13 +1341,20 @@ impl App {
                                 |ui| {
                                     ui.label("");
                                     ui.label("Core");
-                                    ui.label("Temp (°C)");
-                                    ui.label("Clock (GHz)");
+                                    if present[0] {
+                                        ui.label("Temp (°C)");
+                                    }
+                                    if present[1] {
+                                        ui.label("Clock (GHz)");
+                                    }
                                     ui.end_row();
                                     for (name, indices) in chunk {
                                         dot(ui, color(name));
                                         ui.label(name);
-                                        for index in indices {
+                                        for (col, index) in indices.iter().enumerate() {
+                                            if !present[col] {
+                                                continue;
+                                            }
                                             if let Some(index) = index {
                                                 let m = &mut app.metrics[*index];
                                                 ui.checkbox(&mut m.visible, "").on_hover_text(
@@ -1378,8 +1471,7 @@ impl App {
             // the window height. Reconcile against the measured layout once.
             // Keep native fold and font resize requests in control otherwise.
             let width = ui.available_width();
-            let plots =
-                self.prefs.open.iter().filter(|v| **v).count() + usize::from(self.prefs.ai_open);
+            let plots = self.plot_count();
             let controls = scroll.content_size.y - plots as f32 * self.prefs.plot_height;
             let reflow = self
                 .layout_measure
@@ -1435,7 +1527,7 @@ impl App {
 fn main() -> eframe::Result<()> {
     let hub = server::launch();
 
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         follow_system_theme: false,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1230.0, 1130.0])
@@ -1443,6 +1535,14 @@ fn main() -> eframe::Result<()> {
             .with_title(TITLE),
         ..Default::default()
     };
+    // egui 0.28 requests 8192 even on adapters limited to 4096.
+    let defaults = options.wgpu_options.device_descriptor.clone();
+    options.wgpu_options.device_descriptor = std::sync::Arc::new(move |adapter| {
+        let mut d = defaults(adapter);
+        let limit = &mut d.required_limits.max_texture_dimension_2d;
+        *limit = (*limit).min(adapter.limits().max_texture_dimension_2d);
+        d
+    });
     let result = eframe::run_native(
         "SIA - System Information Analyzer",
         options,
@@ -1475,6 +1575,61 @@ mod tests {
         }
         assert_eq!(history.min_max(2., 4., 2.), Some((26., 30.)));
         assert_eq!(history.min_max(3., 3., 1.), None);
+    }
+
+    // Layout tests must not depend on the CI host having a GPU or a power meter.
+    pub(super) fn full_dashboard(app: &mut App) {
+        for (unit, id, name) in [
+            (Unit::Percent, "cpu.utilization", "CPU"),
+            (Unit::Percent, "memory.occupancy", "RAM"),
+            (Unit::Percent, "gpu.utilization", "GPU"),
+            (Unit::Percent, "gpu.memory.occupancy", "VRAM"),
+            (Unit::Bandwidth, "link", "Link"),
+            (Unit::Celsius, "sensor.temperature", "CPU"),
+            (Unit::Hertz, "gpu.clock.graphics", "GPU"),
+            (Unit::Watts, "package.w", "CPU"),
+            (Unit::Pressure, "wait.cpu", "CPU wait"),
+        ] {
+            if app
+                .metrics
+                .iter()
+                .any(|m| m.available() && m.descriptor.metric_id == id)
+            {
+                continue;
+            }
+            app.metrics.push(ViewMetric {
+                descriptor: sia::providers::descriptor(
+                    id,
+                    "fixture",
+                    sia::model::EntityKind::Sensor,
+                    name,
+                    unit,
+                    "mock",
+                    "fixture",
+                ),
+                series: RollingSeries::new(10),
+                visible: true,
+                name: name.into(),
+                color: color(name),
+            });
+        }
+    }
+    #[test]
+    fn supported_zero_and_missing_samples_keep_the_plot() {
+        let mut a = App::new(902, 1., Preferences::default());
+        full_dashboard(&mut a);
+        a.metrics
+            .retain(|m| m.descriptor.metric_id == "cpu.utilization");
+        a.prefs.open = [true; 6];
+        a.prefs.ai_open = true;
+        assert_eq!(a.plot_count(), 2);
+        assert!(!a.supported(4));
+        for y in [0., f64::NAN] {
+            a.metrics[0].series.push(1., y);
+            assert!(a.supported(0));
+        }
+        a.metrics[0].descriptor.metric_id = "cpu.frequency".into();
+        assert!(!is_core(&a.metrics[0]));
     }
 
     pub(super) fn add_cores(app: &mut App) {
@@ -1576,6 +1731,7 @@ mod tests {
 fn fold_preserves_plot_height_across_delayed_window_events() {
     let ctx = egui::Context::default();
     let mut app = App::new(902, 1., Preferences::default());
+    tests::full_dashboard(&mut app);
     app.prefs.open[1] = true;
     app.prefs.plot_height = 220.;
     app.style(&ctx);
@@ -1693,7 +1849,7 @@ fn status_row_keeps_native_title() {
 #[test]
 fn status_line_preserves_primary_readings_at_large_font() {
     let ctx = egui::Context::default();
-    let app = App::new(
+    let mut app = App::new(
         902,
         1.,
         Preferences {
@@ -1701,6 +1857,7 @@ fn status_line_preserves_primary_readings_at_large_font() {
             ..Default::default()
         },
     );
+    tests::full_dashboard(&mut app);
     let _ = ctx.run(Default::default(), |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.style_mut()
@@ -1995,6 +2152,7 @@ fn phase_one_settings_migrate_and_round_trip() {
 fn reverse_resize_consumes_scroll_before_expanding_graphs() {
     let ctx = egui::Context::default();
     let mut app = App::new(902, 1., Preferences::default());
+    tests::full_dashboard(&mut app);
     app.prefs.open[1] = true;
     assert_eq!(app.prefs.panels, [false; 3]);
     app.style(&ctx);
@@ -2129,6 +2287,7 @@ fn collapsed_graphs_flow_into_settings_and_split_at_open_panels() {
     let ctx = egui::Context::default();
     let mut app = App::new(902, 1., Preferences::default());
     tests::add_cores(&mut app);
+    tests::full_dashboard(&mut app);
     app.prefs.plot_height = 165.;
     let mut layout = |width, open| {
         app.prefs.panels[0] = open;
@@ -2179,6 +2338,7 @@ fn scrolling_ruler_keeps_grid_phase() {
 fn ruler_follows_grid_on_linked_plots() {
     let ctx = egui::Context::default();
     let mut app = App::new(902, 1., Preferences::default());
+    tests::full_dashboard(&mut app);
     app.prefs.open[1] = true;
     app.prefs.plot_height = 200.;
     for (window, expected) in [(60., 1.), (900., 10.)] {

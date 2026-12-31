@@ -195,7 +195,8 @@ impl Source {
                     }
                 }
                 let default = match descriptor.metric_id.as_str() {
-                    "cpu.frequency" | "gpu.clock.video" => false,
+                    "cpu.frequency" => name.starts_with("CPU"),
+                    "gpu.clock.video" => false,
                     "sensor.temperature" => {
                         !name.contains("Core ") && !name.starts_with("SSD - NVMe Sensor")
                     }
@@ -276,11 +277,9 @@ impl Source {
         let mut summary = self.monitor.summary();
         summary.npu_mib = self.npu.mib;
         let on = |id: &str| {
-            self.prefs.open[0]
-                && self
-                    .metrics
-                    .iter()
-                    .any(|m| m.visible && m.descriptor.metric_id == id)
+            self.metrics
+                .iter()
+                .any(|m| descriptor_available(&m.descriptor) && m.descriptor.metric_id == id)
         };
         summary.limits = self
             .limits

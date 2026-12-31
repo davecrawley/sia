@@ -27,14 +27,7 @@ pub fn nearest(s: &RollingSeries, x: f64) -> Option<f64> {
     ((p[0] - x).abs() <= 0.55 && p[1].is_finite()).then_some(p[1])
 }
 fn reason(flags: u8, name: &str) -> Option<&'static str> {
-    match name {
-        "CPU" if flags & 1 != 0 => Some("CPU thermal limit"),
-        "GPU" if flags & 4 != 0 => Some("GPU thermal limit"),
-        "GPU" if flags & 2 != 0 => Some("GPU power limit"),
-        "CPU" if flags & 8 != 0 => Some("Undervoltage"),
-        "CPU" if flags & 16 != 0 => Some("Clock capped or throttled"),
-        _ => None,
-    }
+    alerts::why(flags, name)
 }
 pub fn reason_at(w: &VecDeque<(f64, u8)>, x: f64, name: &str) -> Option<&'static str> {
     let i = w.partition_point(|p| p.0 < x - 0.55);
@@ -48,8 +41,9 @@ pub fn highlight(
     w: &VecDeque<(f64, u8)>,
     xmin: f64,
     width: f32,
+    effective: bool,
 ) {
-    if !matches!(m.name.as_str(), "GPU" | "CPU") {
+    if alerts::why(255, &m.name).is_none() {
         return;
     }
     let points = &m.series.points;
@@ -65,9 +59,9 @@ pub fn highlight(
         }
         if flag.is_some() {
             if segments.is_empty() {
-                segments.push(a);
+                segments.push([a[0], a[1] * m.scale(effective)]);
             }
-            segments.push([t, y]);
+            segments.push([t, y * m.scale(effective)]);
         }
         last = flag;
     }
@@ -76,15 +70,10 @@ pub fn highlight(
     }
 }
 fn glow(p: &mut egui_plot::PlotUi, points: Vec<[f64; 2]>, width: f32, reason: Option<&str>) {
-    let g = if reason.is_some_and(|s| s.contains("thermal")) {
-        35
-    } else {
-        175
-    };
     p.line(
         Line::new(PlotPoints::from(points))
             .width(width + 9.)
-            .color(Color32::from_rgba_unmultiplied(255, g, 20, 155)),
+            .color(alerts::tint(reason)),
     );
 }
 // Lay out labels from the top down, then push back from the bottom when
@@ -137,8 +126,16 @@ impl App {
                 }) {
                     if let Some(y) = nearest(&m.series, x) {
                         let y = y * m.scale(self.prefs.effective);
-                        let mut text = format!("{} {y:.1}{}", m.name, suffix(unit));
-                        if unit == Unit::Percent {
+                        let mut text = format!(
+                            "{} {y:.1}{}",
+                            m.name,
+                            if m.descriptor.metric_id.starts_with("rate.") {
+                                " MB/s"
+                            } else {
+                                suffix(unit)
+                            }
+                        );
+                        if matches!(unit, Unit::Percent | Unit::Hertz) {
                             if let Some(why) = reason_at(&self.warnings, x, &m.name) {
                                 text += &format!(" · {why}");
                             }
@@ -310,7 +307,15 @@ impl App {
             lines.sort_by_key(|m| display_order(m));
             for m in lines {
                 cols.push((
-                    format!("{title} {}", m.name),
+                    format!(
+                        "{} {}",
+                        if m.descriptor.metric_id.starts_with("rate.") {
+                            "Bandwidth (MB/s)"
+                        } else {
+                            title
+                        },
+                        m.name
+                    ),
                     &m.series,
                     m.scale(self.prefs.effective),
                 ));

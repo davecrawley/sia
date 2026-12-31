@@ -8,6 +8,7 @@ use std::{
 };
 mod faults;
 mod perf;
+mod platform;
 pub mod ram;
 
 pub struct Row {
@@ -210,6 +211,7 @@ fn psi(s: &str, kind: &str) -> Option<u64> {
 }
 #[derive(Default)]
 pub struct Monitor {
+    platform: platform::Platform,
     faults: faults::Faults,
     rates: [Option<f64>; 4],
     warning: bool,
@@ -226,6 +228,7 @@ pub struct Monitor {
 }
 impl Monitor {
     fn discover(&mut self) {
+        self.platform.discover();
         let mut disks = BTreeMap::new();
         for entry in dirs("/sys/block") {
             let Some(kind) = block_type(&entry) else {
@@ -404,10 +407,23 @@ impl Monitor {
             self.status |= 1
         }
         self.perf.poll(&mut p, self.package.is_empty());
+        let percent = p
+            .rows
+            .iter()
+            .any(|m| m.unit == Unit::Bandwidth && (m.id != "imc" || ram::peak().is_some()))
+            || metrics.iter().any(|m| {
+                m.descriptor.unit == Unit::Bandwidth
+                    && m.descriptor.provider != "phase2"
+                    && super::descriptor_available(&m.descriptor)
+            });
+        self.platform.sample(&mut p, &mut self.status, now, percent);
         p.rows
     }
     pub fn summary(&self) -> super::Summary {
         super::Summary {
+            voltage: self.platform.voltage,
+            extra: self.platform.rates.clone(),
+            firmware_missing: self.platform.denied,
             rates: self.rates,
             warning: self.warning,
             limits: 0,

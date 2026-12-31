@@ -59,3 +59,49 @@ for historical rates. Pause and export to compare them with output tok/s.
 Window exports include absolute rates for open panels with samples.
 The model benchmark CSV is unchanged. Refresh existing browser tabs after
 upgrading so the bundled viewer matches the host's binary sample format.
+
+## 0.5.0 Raspberry Pi preview
+
+Build in your existing checkout to reuse the release dependency cache.
+
+```sh
+CARGO_INCREMENTAL=1 cargo build --release --locked -j 2 --bin sia --bin sia-perf
+./target/release/sia
+```
+
+Keep the same toolchain, target directory and features as your earlier build.
+If you previously used `--no-default-features`, include it again. The packaged
+viewer is already built. Use the same command after edits to reuse incremental
+compilation data. Use `./target/release/sia --headless` for browser access.
+Refresh cached browser tabs after upgrading the wire format.
+
+Optional Pi firmware readings require `bash install-pi-helper.sh` once after building.
+Run as the normal user. This script uses sudo to install ACL utilities if missing, create
+an empty sia-vcio group, apply an ACL to /dev/vcio at boot and now, and install a root-owned
+setgid sia-perf with CAP_PERFMON and execute permission for the calling user. It backs up
+an existing helper as /usr/local/libexec/sia-perf.pre-050. It does not add your user to
+the group or grant your account direct mailbox access. The helper accepts only a mask
+of fixed read queries. Restart SIA after installing the helper.
+To undo the optional install remove the new helper and /etc/udev/rules.d/99-sia-vcio.rules,
+restore the helper backup if present, run sudo udevadm control --reload-rules and
+sudo setfacl -x g:sia-vcio /dev/vcio, then remove the empty group if newly created.
+
+### What the charts show
+
+- The collector advertises channels. A valid zero, a missing sample or an unchecked
+  sensor does not remove a supported graph. Local AI remains an independent panel.
+- CPU clocks share one line per Linux CPUFreq policy. cpuinfo_cur_freq takes priority
+  when readable. scaling_cur_freq may reflect a requested frequency.
+- V3D reports overlapping queue times. GPU render is the render queue alone.
+  Other queues can be selected individually. Older VC4 drivers may lack gpu_stats.
+- Bandwidth uses MB/s on machines without percent sources. Otherwise it retains
+  percentages and annotates absolute rates. Swap occupancy appears under Utilization.
+- The firmware interface provides optional V3D frequency, PMIC temperature, core volts
+  and current warning flags. A Pi 5 PMIC estimate includes only matched output rails.
+  It cannot measure whole-system energy. Missing firmware access appears in Sensors.
+- The viewer flashes current restrictions for 900 ms of each second and shows
+  historical highlights on CPU/GPU traces. Pausing freezes the badge. Only explicit
+  signals activate alerts. Pi board undervoltage is a supply warning. A falling clock
+  alone never indicates throttling. CPU power and GPU undervoltage colours are
+  reserved for hardware with explicit reporting. Existing x86 package thermal
+  events are counter changes, not a continuous temperature-limit signal.

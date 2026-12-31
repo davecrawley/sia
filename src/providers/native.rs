@@ -109,6 +109,27 @@ impl Provider for NativeProvider {
             ))
         };
         emit(&mut output, ram, now, None, ram_value);
+        let swap = self.system.total_swap();
+        if swap > 0 {
+            let d = descriptor(
+                "swap.used",
+                "system:swap",
+                EntityKind::System,
+                "Swap",
+                Unit::Percent,
+                "sysinfo",
+                "Occupied swap, including inactive pages",
+            );
+            emit(
+                &mut output,
+                d,
+                now,
+                None,
+                Ok(MetricValue::Float(
+                    100. * self.system.used_swap() as f64 / swap as f64,
+                )),
+            );
+        }
         for sensor in &self.sensors {
             if !self.demand.includes(sensor.descriptor.unit)
                 || self.skip.contains(&format!(
@@ -213,10 +234,23 @@ fn discover_frequencies() -> Vec<Sensor> {
         cores.push((core, entry.path()));
     }
     cores.sort_by_key(|(core, _)| *core);
+    // A CPUFreq policy may govern multiple logical CPUs. Read each policy once.
+    let mut seen = std::collections::BTreeSet::new();
     for (core, base) in cores {
+        let policy = base.join("cpufreq");
+        if !seen.insert(policy.canonicalize().unwrap_or_else(|_| policy.clone())) {
+            continue;
+        }
+        let members = std::fs::read_to_string(policy.join("related_cpus")).unwrap_or_default();
+        let shared = members.split_whitespace().count() > 1;
+        let label = if shared {
+            format!("CPU [{}]", members.trim())
+        } else {
+            format!("CPU Core {core}")
+        };
         let scaling = base.join("cpufreq/scaling_cur_freq");
         let hardware = base.join("cpufreq/cpuinfo_cur_freq");
-        let (path, semantics) = if scaling.exists() {
+        let (path, semantics) = if scaling.exists() && std::fs::File::open(&hardware).is_err() {
             (
                 scaling,
                 "Linux cpufreq scaling_cur_freq in kHz, converted to Hz",
@@ -232,9 +266,13 @@ fn discover_frequencies() -> Vec<Sensor> {
         sensors.push(Sensor {
             descriptor: descriptor(
                 "cpu.frequency",
-                &format!("cpu:logical:{core}"),
+                &if shared {
+                    format!("cpu:policy:{core}")
+                } else {
+                    format!("cpu:logical:{core}")
+                },
                 EntityKind::Cpu,
-                &format!("CPU Core {core}"),
+                &label,
                 Unit::Hertz,
                 "sysfs",
                 semantics,
@@ -242,6 +280,9 @@ fn discover_frequencies() -> Vec<Sensor> {
             path,
             scale: 1000.0,
         });
+    }
+    if sensors.len() == 1 && sensors[0].descriptor.display_name.starts_with("CPU [") {
+        sensors[0].descriptor.display_name = "CPU".into();
     }
     sensors
 }

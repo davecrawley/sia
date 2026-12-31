@@ -6,6 +6,9 @@ pub(super) struct Summary {
     pub rates: [Option<f64>; 4],
     #[serde(default)]
     pub warning: bool,
+    pub voltage: Option<f64>,
+    pub extra: String,
+    pub firmware_missing: bool,
     pub limits: u8,
     #[serde(default)]
     pub npu_mib: Option<f64>,
@@ -38,6 +41,14 @@ impl Summary {
         if u == Unit::Pressure {
             if let Some(rate) = self.rates[2] {
                 s += &format!("   Major faults {rate:.0}/s");
+            }
+        }
+        if u == Unit::Bandwidth {
+            s += &self.extra;
+        }
+        if u == Unit::Hertz {
+            if let Some(v) = self.voltage {
+                s += &format!("   Core {v:.3} V");
             }
         }
         for (unit, bit, label) in [
