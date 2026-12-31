@@ -1524,6 +1524,51 @@ impl App {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn dashboard_limits(
+    mut requested: eframe::wgpu::Limits,
+    allowed: eframe::wgpu::Limits,
+) -> eframe::wgpu::Limits {
+    // The Pi 4 caps both 1D and 2D textures. Check all three dimensions
+    // independently and leave desktop defaults alone when they fit.
+    requested.max_texture_dimension_1d = requested
+        .max_texture_dimension_1d
+        .min(allowed.max_texture_dimension_1d);
+    requested.max_texture_dimension_2d = requested
+        .max_texture_dimension_2d
+        .min(allowed.max_texture_dimension_2d);
+    requested.max_texture_dimension_3d = requested
+        .max_texture_dimension_3d
+        .min(allowed.max_texture_dimension_3d);
+    if requested.check_limits(&allowed) {
+        return requested;
+    }
+
+    // Some mobile adapters also have lower compute and buffer limits.
+    // egui's 2D renderer can use the conservative GL profile in that case.
+    eframe::wgpu::Limits::downlevel_webgl2_defaults()
+        .using_resolution(requested)
+        .using_alignment(allowed)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn dashboard_respects_pi_texture_limits() {
+    use eframe::wgpu::Limits;
+    let mut pi = Limits::default();
+    pi.max_texture_dimension_1d = 4096;
+    pi.max_texture_dimension_2d = 4096;
+    pi.max_texture_dimension_3d = 256;
+    let actual = dashboard_limits(Limits::default(), pi.clone());
+    assert!(actual.check_limits(&pi));
+    assert_eq!(actual.max_texture_dimension_2d, 4096);
+
+    pi.max_compute_invocations_per_workgroup = 128;
+    assert!(dashboard_limits(Limits::default(), pi.clone()).check_limits(&pi));
+    let desktop = Limits::default();
+    assert_eq!(dashboard_limits(desktop.clone(), desktop.clone()), desktop);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result<()> {
     let hub = server::launch();
 
@@ -1535,12 +1580,10 @@ fn main() -> eframe::Result<()> {
             .with_title(TITLE),
         ..Default::default()
     };
-    // egui 0.28 requests 8192 even on adapters limited to 4096.
     let defaults = options.wgpu_options.device_descriptor.clone();
     options.wgpu_options.device_descriptor = std::sync::Arc::new(move |adapter| {
         let mut d = defaults(adapter);
-        let limit = &mut d.required_limits.max_texture_dimension_2d;
-        *limit = (*limit).min(adapter.limits().max_texture_dimension_2d);
+        d.required_limits = dashboard_limits(d.required_limits, adapter.limits());
         d
     });
     let result = eframe::run_native(
