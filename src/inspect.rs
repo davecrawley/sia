@@ -484,7 +484,7 @@ fn absolute_rates_follow_pause_and_open_panels() {
     app.seconds = 11.;
     let csv = app.window_csv();
     assert!(csv.contains("Disk read MB/s"));
-    assert!(csv.ends_with("10.000000,1500,4,7000,6518\n"));
+    assert_eq!(csv.lines().skip(1).collect::<Vec<_>>(), ["10.000000,1500,4,7000,6518"], "{csv:?}");
     app.prefs.open[1] = false;
     assert!(!app.window_csv().contains("Disk read"));
 }
