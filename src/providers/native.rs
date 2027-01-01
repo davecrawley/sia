@@ -319,7 +319,17 @@ fn collapsed_families_skip_sensor_reads_but_keep_header() {
         frequencies: false,
         ..Default::default()
     });
-    assert_eq!(provider.collect(&now, None).samples.len(), 2);
+    // Swap is a third header reading only on hosts with configured swap.
+    let collapsed = provider.collect(&now, None);
+    let mut ids = vec!["cpu.utilization", "memory.occupancy"];
+    if provider.system.total_swap() > 0 {
+        ids.push("swap.used");
+    }
+    assert_eq!(
+        collapsed.samples.iter().map(|s| s.metric_id.as_str()).collect::<Vec<_>>(),
+        ids
+    );
     provider.set_demand(Demand::default());
-    assert!(provider.collect(&now, None).samples.len() >= 4);
+    let expanded = provider.collect(&now, None);
+    assert_eq!(expanded.samples.iter().filter(|s| s.metric_id == "test").count(), 2);
 }
