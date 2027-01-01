@@ -475,6 +475,9 @@ fn absolute_rates_follow_pause_and_open_panels() {
     app.prefs.open = [false, true, false, true, false, false];
     app.prefs.ai_open = true;
     app.prefs.ai_lines = [false; 2];
+    // App::new can seed live disk and pressure series at t=0. Only
+    // include the four deterministic diagnostic streams in this fixture.
+    app.metrics.clear();
     app.seconds = 10.;
     for (s, v) in app.diagnostics.iter_mut().zip([1500., 4., 7000., 6518.]) {
         s.push(10., v);
