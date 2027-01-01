@@ -37,6 +37,33 @@ cargo build --release --locked --bin sia
 
 If you already have a checkout, build in that directory so Cargo can reuse what it compiled last time. The browser viewer is included.
 
+## Debian packages for PCs and Raspberry Pi
+
+Run `dpkg --print-architecture` to choose **amd64** or **arm64** (64-bit Pi OS).
+Check [Releases](https://github.com/davecrawley/sia/releases) for a matching
+0.5.1 package. The build targets Ubuntu 24.04 and newer. From your download directory run
+
+```bash
+sudo apt install "./sia_0.5.1-1_$(dpkg --print-architecture).deb"
+sia --diagnostics
+```
+
+The desktop launcher is ready immediately. Installation starts no servers and
+grants no capabilities. The optional helper is installed in /usr/libexec.
+An existing /usr/local/libexec/sia-perf takes precedence.
+
+For a local-only dashboard run `systemctl --user enable --now sia.service`.
+Visit http://127.0.0.1:8888 or forward that port over SSH. This user service
+runs with your user manager. Skip it if you already run a system service.
+A headless instance exits on prolonged runtime or sensor stalls so a supervisor
+can restart it. Standalone instances need restarting manually. A restart
+with --require-key generates a fresh link.
+
+To build locally, install dpkg-dev alongside the Rust build prerequisites
+and run `bash packaging/build-deb`. Packages land in target/. The Debian
+workflow tests both architectures. A matching version tag such as v0.5.1
+prepares a draft release with checksums after both jobs pass.
+
 ## Quick install on Debian or Ubuntu (original release)
 
 The [original amd64 package](https://github.com/davecrawley/sia/releases/tag/Initial) is still available if you want to try the early desktop version. For the features described below, build from source.

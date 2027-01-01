@@ -1,0 +1,13 @@
+[Unit]
+Description=SIA headless viewer (local only)
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+ExecStart=/usr/bin/sia --headless --bind 127.0.0.1
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

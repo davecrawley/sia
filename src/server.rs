@@ -22,6 +22,59 @@ use tokio::{
     time::timeout,
 };
 
+// A blocked sampler must never hold the HTTP runtime hostage. A separate
+// thread can still raise the alarm if the single-threaded runtime itself stalls.
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+static HTTP_TICKS: AtomicU64 = AtomicU64::new(0);
+static SAMPLE_TICKS: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Default)]
+struct Progress {
+    last: u64,
+    unchanged: u8,
+}
+
+impl Progress {
+    fn stalled(&mut self, value: u64, idle: bool) -> bool {
+        if idle || value != self.last {
+            self.unchanged = 0;
+        } else {
+            self.unchanged = self.unchanged.saturating_add(1);
+        }
+        self.last = value;
+        self.unchanged >= 9
+    }
+}
+
+fn supervise() {
+    thread::spawn(|| {
+        let mut http = Progress::default();
+        let mut sample = Progress::default();
+        loop {
+            thread::sleep(Duration::from_secs(10));
+            if http.stalled(HTTP_TICKS.load(Relaxed), false) {
+                fail("SIA web runtime stalled for 90 seconds. Exiting for service restart.");
+            }
+            // Odd values span a read. Even values include arbitrary idle time.
+            let tick = SAMPLE_TICKS.load(Relaxed);
+            if sample.stalled(tick, tick % 2 == 0) {
+                fail("SIA sensor read stalled for 90 seconds. Exiting for service restart.");
+            }
+        }
+    });
+}
+
+#[test]
+fn watchdog_ignores_idle_and_resets_after_progress() {
+    let mut p = Progress::default();
+    for _ in 0..100 { assert!(!p.stalled(0, true)); }
+    for _ in 0..9 { assert!(!p.stalled(1, false)); }
+    assert!(!p.stalled(3, false));
+    for _ in 0..8 { assert!(!p.stalled(3, false)); }
+    assert!(p.stalled(3, false));
+    assert!(!p.stalled(4, true));
+}
+
 static STOP_INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static EXIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 extern "C" fn request_stop(_: libc::c_int) {
@@ -127,11 +180,13 @@ impl Hub {
             let before = r.next;
             drop(r);
             next = Instant::now() + Duration::from_secs(1);
+            SAMPLE_TICKS.fetch_add(1, Relaxed);
             let frame = Arc::new(
                 source
                     .get_or_insert_with(source::Source::default)
                     .read(&interests),
             );
+            SAMPLE_TICKS.fetch_add(1, Relaxed);
             r = registry.lock().unwrap();
             let mut local = None;
             for (_, client) in r.clients.range(..before) {
@@ -170,6 +225,7 @@ impl App {
 
 #[derive(Clone)]
 struct Host {
+    supervised: bool,
     hub: Hub,
     key: String,
     slots: Arc<Semaphore>,
@@ -302,6 +358,15 @@ fn serve(listener: TcpListener, host: Host) {
         .build()
         .unwrap()
         .block_on(async {
+            if host.supervised {
+                supervise();
+                tokio::spawn(async {
+                    loop {
+                        HTTP_TICKS.fetch_add(1, Relaxed);
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                });
+            }
             axum::serve(
                 tokio::net::TcpListener::from_std(listener).unwrap(),
                 routes(host),
@@ -405,6 +470,8 @@ Operating modes
   --serve           Display graphs locally and serve the browser dashboard.
 
 Options
+  --diagnostics     Print runtime and sensor access information, then exit.
+  --version         Print the installed version.
   --record [FILE]   Record AI averages in FILE (default ~/sia/model-stats.csv).
   --port PORT       Change the browser port (default 8888).
   --bind IP         Listen only on this computer's specified IP (default automatic LAN selection).
@@ -414,6 +481,23 @@ Options
 Use browser modes on a trusted network. HTTP is unencrypted.";
     while let Some(a) = args.next() {
         match a.as_str() {
+            "--version" => {
+                println!("sia {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
+            "--diagnostics" => {
+                println!("SIA {} on {}", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH);
+                for path in ["/proc/pressure/memory", "/dev/vcio", "/sys/class/hwmon",
+                    "/usr/local/libexec/sia-perf", "/usr/libexec/sia-perf"] {
+                    println!("{path} present={}", std::path::Path::new(path).exists());
+                }
+                #[cfg(feature = "nvidia")]
+                match nvml_wrapper::Nvml::init() {
+                    Ok(n) => println!("NVML devices {:?}", n.device_count()),
+                    Err(e) => eprintln!("NVML unavailable: {e:?}"),
+                }
+                std::process::exit(0);
+            }
             "--serve" | "--headless" if mode.is_none() => mode = Some(a == "--headless"),
             "--record" if path.is_none() => {
                 path = Some(if args.peek().is_some_and(|s| !s.starts_with('-')) {
@@ -457,7 +541,15 @@ Use browser modes on a trusted network. HTTP is unencrypted.";
     }
     let hub = Hub::default();
     let worker = hub.clone();
-    thread::spawn(move || worker.run());
+    thread::spawn(move || {
+        if mode == Some(true) {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run())).is_err() {
+                fail("SIA sampling thread panicked. Exiting for service restart.");
+            }
+        } else {
+            worker.run();
+        }
+    });
     if let Some(headless) = mode {
         let ip = bind.unwrap_or_else(default_lan);
         let listener = TcpListener::bind((ip, port))
@@ -505,6 +597,7 @@ Use browser modes on a trusted network. HTTP is unencrypted.";
             )
         }
         let host = Host {
+            supervised: headless,
             hub: hub.clone(),
             key,
             slots: Arc::new(Semaphore::new(4)),

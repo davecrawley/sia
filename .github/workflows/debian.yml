@@ -1,0 +1,59 @@
+name: Debian packages
+on:
+  workflow_dispatch:
+  push:
+    branches: [experimental/sia-0.5.1, main]
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev libxi-dev libxrandr-dev
+          rustup default stable
+          cargo test --locked --release --bins --lib
+          bash packaging/build-deb
+      - name: Install and exercise the packaged headless server
+        run: |
+          sudo apt-get install -y ./target/sia_*.deb
+          /usr/bin/sia --diagnostics
+          /usr/bin/sia --headless --bind 127.0.0.1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          curl --retry 8 --retry-connrefused --max-time 5 -fsS http://127.0.0.1:8888/ | grep 'Loading SIA'
+          curl -fsS --max-time 10 http://127.0.0.1:8888/viewer.js -o /dev/null
+          kill -0 "$pid"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sia-${{ matrix.runner }}
+          path: target/sia_*.deb
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sia-*
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for arch in amd64 arm64; do
+            test -f "sia_${GITHUB_REF_NAME#v}-1_${arch}.deb"
+          done
+          sha256sum *.deb > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes *.deb SHA256SUMS

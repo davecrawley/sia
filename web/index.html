@@ -29,6 +29,7 @@ async function run(){
  const api=await import("./viewer.js");
  await api.default();
  await api.start();
+ let delay=1000;
  function connect(){
   notice("Connecting to SIA…");
   socket=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/live');
@@ -36,7 +37,7 @@ async function run(){
   socket.onopen=()=>{accepted=false;socket.send(key)};
   socket.onmessage=({data})=>{
     if(data==='ready'){
-      ready=accepted=true;
+      delay=1000;ready=accepted=true;
       if(subscription)socket.send(subscription);
       return;
     }
@@ -45,9 +46,10 @@ async function run(){
   };
   socket.onclose=()=>{
     ready=false;api.disconnect();
-    if(!accepted)return notice("Connection refused. If --require-key is enabled, use the full link printed by SIA. Check available viewer slots.");
-    notice("Connection lost. Reconnecting…");
-    setTimeout(connect,2500);
+    notice(accepted ? "Connection lost. Reconnecting…" :
+      "Waiting for SIA. Check the viewer key and available slots if this persists.");
+    setTimeout(connect,delay);
+    delay=Math.min(30000,delay*2);
   };
  }
  connect();

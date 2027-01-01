@@ -22,10 +22,12 @@ impl Helper {
         Self::launch("--pipe")
     }
     pub(super) fn launch(mode: &str) -> Option<Self> {
-        if !cfg!(target_os = "linux") || !Path::new(HELPER).is_file() {
+        // Keep existing administrator-managed installations working.
+        let helper = if Path::new(HELPER).is_file() { HELPER } else { "/usr/libexec/sia-perf" };
+        if !cfg!(target_os = "linux") || !Path::new(helper).is_file() {
             return None;
         }
-        Command::new(HELPER)
+        Command::new(helper)
             .arg(mode)
             .env_clear()
             .current_dir("/")

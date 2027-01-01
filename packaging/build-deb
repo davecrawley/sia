@@ -1,0 +1,38 @@
+#!/bin/bash
+# Build the native Debian package from the existing Cargo checkout.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+version=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+arch=$(dpkg --print-architecture)
+case "$arch" in amd64|arm64) ;; *) exit 2 ;; esac
+cargo build --locked --release --bin sia --bin sia-perf
+out="$PWD/target/sia_${version}-1_${arch}.deb"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+root="$stage/pkg"
+install -Dm755 target/release/sia "$root/usr/bin/sia"
+install -Dm755 target/release/sia-perf "$root/usr/libexec/sia-perf"
+install -Dm644 deb_assets/sia.desktop "$root/usr/share/applications/sia.desktop"
+install -Dm644 deb_assets/sia.png "$root/usr/share/pixmaps/sia.png"
+install -Dm644 LICENSE "$root/usr/share/doc/sia/copyright"
+install -Dm644 README.md "$root/usr/share/doc/sia/README.md"
+install -Dm644 packaging/sia.service "$root/usr/lib/systemd/user/sia.service"
+cd "$stage"
+mkdir debian pkg/DEBIAN
+touch debian/control
+deps=$(dpkg-shlibdeps -O pkg/usr/bin/sia pkg/usr/libexec/sia-perf | sed -n 's/^shlibs:Depends=//p')
+test -n "$deps"
+cat > pkg/DEBIAN/control <<EOF
+Package: sia
+Version: $version-1
+Architecture: $arch
+Section: utils
+Priority: optional
+Maintainer: David Crawley <dc@ubiquityrobotics.com>
+Depends: $deps, libgl1, libx11-6, libxrandr2, libxi6, libxkbcommon0, libvulkan1
+Recommends: mesa-vulkan-drivers
+Description: System Information Analyzer
+ Live desktop and headless browser dashboards for hardware and local AI.
+EOF
+dpkg-deb --root-owner-group --build pkg "$out"
+dpkg-deb --info "$out"
