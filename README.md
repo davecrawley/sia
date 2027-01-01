@@ -12,7 +12,7 @@ A clean, elegant, and useful system monitoring tool.
 * Shows utilization rates of key system components (CPU, GPU, memory, etc.).
 * Shows the operating frequencies of system components.
 * Lets you see what the machine is doing from a browser on another computer.
-* If you run llama.cpp locally, shows how fast the model is reading your prompt and generating its answer.
+* If you run llama.cpp locally, shows how fast the model is reading your prompt and generating its answer as well as give you context window utilization indicator.
 
 ---
 
