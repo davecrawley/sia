@@ -91,10 +91,6 @@ Let’s keep system monitoring simple, elegant, and actually useful.
 * Automatic CSV capture when something interesting happens. By the time you notice a slowdown, it may already be over.
 * Triggers inside your code so you can correlate what your code is doing with how the system is performing.
 
-Headless operation used to be on this list. You can now try it with `--headless`.
-
----
-
 ## Diagnosing slow token generation (0.4.10)
 
 Open Bandwidth, Resource Pressure and Local AI together. Hover over each panel
