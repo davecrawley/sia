@@ -77,7 +77,7 @@ For ongoing llama.cpp benchmarks, add `--record`. By default SIA keeps running a
 
 ## How you can help
 
-The number one thing we need help with is testing. It was designed and tested on an Intel/NVIDIA system but because the probes and outputs are so system dependent, we can't be sure whether they will still work on hardware from companies that do things a little differently. Even things like the UI could break on systems that have a different number of sensors than the one on which it was designed. So please try it and tell us whether it’s working right.
+The number one thing we need help with is testing. It was designed and tested on an Intel/NVIDIA system and an ARM64 system we've tried to minimize assumptions about hardware and have been pleasantly surprised by the limited cross platform testing we've done, but because the probes and outputs are so system dependent, we can't be sure whether they will still work on hardware from companies that do things a little differently. Even things like the UI could break on systems that have a different number of sensors than the one on which it was designed. So please try it and tell us whether it’s working right.
 
 A screenshot is especially useful. If you see four lines sitting exactly on top of one another, a mystery sensor or a graph with nothing in it, that’s precisely the sort of thing I want to hear about. Please mention your hardware and Linux distribution.
 
