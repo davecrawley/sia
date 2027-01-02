@@ -1,6 +1,6 @@
 [package]
 name = "sia"
-version = "0.5.1"
+version = "0.5.2"
 edition = "2021"
 default-run = "sia"
 authors = ["David Crawley <dc@ubiquityrobotics.com>"]
@@ -32,6 +32,7 @@ default = ["nvidia"]
 nvidia = ["nvml-wrapper"]
 
 [package.metadata.deb]
+name = "sia-analyzer"
 maintainer = "David Crawley <dc@ubiquityrobotics.com>"
 copyright = "2025, David Crawley <dc@ubiquityrobotics.com>"
 license-file = ["LICENSE", "0"]
@@ -43,9 +44,9 @@ depends = "$auto, libgl1, libx11-6, libxrandr2, libxi6"
 section = "utils"
 priority = "optional"
 assets = [
-    ["target/release/sia", "usr/bin/", "755"],
-    ["deb_assets/sia.desktop", "usr/share/applications/", "644"],
-    ["deb_assets/sia.png", "usr/share/pixmaps/sia.png", "644"],
+    ["target/release/sia", "usr/bin/sia-analyzer", "755"],
+    ["deb_assets/sia.desktop", "usr/share/applications/sia-analyzer.desktop", "644"],
+    ["deb_assets/sia.png", "usr/share/icons/hicolor/256x256/apps/sia-analyzer.png", "644"],
 ]
 
 [dev-dependencies]

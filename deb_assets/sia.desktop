@@ -1,9 +1,9 @@
-# snap/gui/sia.desktop
 [Desktop Entry]
 Type=Application
-Name=SIA
+Name=SIA Analyzer
 Comment=System Information Analyzer
-Exec=sia
-Icon=sia
+Exec=sia-analyzer
+Icon=sia-analyzer
+StartupWMClass=sia-analyzer
 Terminal=false
 Categories=Utility;System;

@@ -6,24 +6,24 @@ version=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
 arch=$(dpkg --print-architecture)
 case "$arch" in amd64|arm64) ;; *) exit 2 ;; esac
 cargo build --locked --release --bin sia --bin sia-perf
-out="$PWD/target/sia_${version}-1_${arch}.deb"
+out="$PWD/target/sia-analyzer_${version}-1_${arch}.deb"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 root="$stage/pkg"
-install -Dm755 target/release/sia "$root/usr/bin/sia"
-install -Dm755 target/release/sia-perf "$root/usr/libexec/sia-perf"
-install -Dm644 deb_assets/sia.desktop "$root/usr/share/applications/sia.desktop"
-install -Dm644 deb_assets/sia.png "$root/usr/share/pixmaps/sia.png"
-install -Dm644 LICENSE "$root/usr/share/doc/sia/copyright"
-install -Dm644 README.md "$root/usr/share/doc/sia/README.md"
-install -Dm644 packaging/sia.service "$root/usr/lib/systemd/user/sia.service"
+install -Dm755 target/release/sia "$root/usr/bin/sia-analyzer"
+install -Dm755 target/release/sia-perf "$root/usr/libexec/sia-analyzer-perf"
+install -Dm644 deb_assets/sia.desktop "$root/usr/share/applications/sia-analyzer.desktop"
+install -Dm644 deb_assets/sia.png "$root/usr/share/icons/hicolor/256x256/apps/sia-analyzer.png"
+install -Dm644 LICENSE "$root/usr/share/doc/sia-analyzer/copyright"
+install -Dm644 README.md "$root/usr/share/doc/sia-analyzer/README.md"
+install -Dm644 packaging/sia.service "$root/usr/lib/systemd/user/sia-analyzer.service"
 cd "$stage"
 mkdir debian pkg/DEBIAN
 touch debian/control
-deps=$(dpkg-shlibdeps -O pkg/usr/bin/sia pkg/usr/libexec/sia-perf | sed -n 's/^shlibs:Depends=//p')
+deps=$(dpkg-shlibdeps -O pkg/usr/bin/sia-analyzer pkg/usr/libexec/sia-analyzer-perf | sed -n 's/^shlibs:Depends=//p')
 test -n "$deps"
 cat > pkg/DEBIAN/control <<EOF
-Package: sia
+Package: sia-analyzer
 Version: $version-1
 Architecture: $arch
 Section: utils

@@ -1577,7 +1577,13 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1230.0, 1130.0])
             .with_min_inner_size([950.0, 160.0])
-            .with_title(TITLE),
+            .with_title(TITLE)
+            .with_app_id("sia-analyzer")
+            .with_icon(egui::IconData {
+                rgba: include_bytes!("../deb_assets/sia-window.rgba").to_vec(),
+                width: 128,
+                height: 128,
+            }),
         ..Default::default()
     };
     let defaults = options.wgpu_options.device_descriptor.clone();

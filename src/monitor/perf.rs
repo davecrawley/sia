@@ -23,7 +23,11 @@ impl Helper {
     }
     pub(super) fn launch(mode: &str) -> Option<Self> {
         // Keep existing administrator-managed installations working.
-        let helper = if Path::new(HELPER).is_file() { HELPER } else { "/usr/libexec/sia-perf" };
+        let helper = [
+            HELPER,
+            "/usr/libexec/sia-analyzer-perf",
+            "/usr/libexec/sia-perf",
+        ].into_iter().find(|p| Path::new(p).is_file())?;
         if !cfg!(target_os = "linux") || !Path::new(helper).is_file() {
             return None;
         }

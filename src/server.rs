@@ -462,7 +462,7 @@ pub fn launch() -> Hub {
     let mut mode = None;
     let mut network = false;
     const HELP: &str = "SIA - System Information Analyzer © David Crawley 2026
-Usage: sia [options]
+Usage: sia-analyzer [options]
 
 Operating modes
   (default)         Display graphs locally only.
@@ -482,7 +482,7 @@ Use browser modes on a trusted network. HTTP is unencrypted.";
     while let Some(a) = args.next() {
         match a.as_str() {
             "--version" => {
-                println!("sia {}", env!("CARGO_PKG_VERSION"));
+                println!("sia-analyzer {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
             }
             "--diagnostics" => {

@@ -1,9 +1,8 @@
-name: Debian packages
+name: SIA Analyzer packages
 on:
-  workflow_dispatch:
   push:
-    branches: [experimental/sia-0.5.1, main]
-    tags: ['v*']
+    branches: [release/sia-analyzer-0.5.2]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -11,28 +10,45 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/cache@v4
-        with:
-          path: target
-          key: sia-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
-      - name: Build and test SIA and create the package
+      - name: Build and test
         run: |
           sudo apt-get update
           sudo apt-get install -y dpkg-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev libxi-dev libxrandr-dev
           rustup default stable
           cargo test --locked --release --bins --lib --no-fail-fast
           bash packaging/build-deb
-      - name: Install and exercise the packaged headless server
+      - name: Verify installation and coexistence
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          sudo apt-get install -y ./target/sia_*.deb
-          /usr/bin/sia --diagnostics
-          /usr/bin/sia --headless --bind 127.0.0.1 &
+          set -euo pipefail
+          # A small stand-in for Ubuntu's unrelated sia package tests dpkg coexistence.
+          mkdir -p /tmp/other/DEBIAN /tmp/other/usr/bin
+          printf 'Package: sia\nVersion: 1.3.0-4build1\nArchitecture: %s\nMaintainer: Test <test@example.org>\nDescription: Package name collision fixture\n' "$ARCH" > /tmp/other/DEBIAN/control
+          echo '#!/bin/sh' > /tmp/other/usr/bin/siac
+          chmod 755 /tmp/other/usr/bin/siac
+          dpkg-deb --build /tmp/other /tmp/other.deb
+          sudo dpkg -i /tmp/other.deb
+          deb="target/sia-analyzer_0.5.2-1_${ARCH}.deb"
+          test "$(dpkg-deb -f "$deb" Package)" = sia-analyzer
+          sudo apt-get install -y "./$deb"
+          test "$(dpkg-query -W -f='${Status}' sia)" = "install ok installed"
+          test "$(sia-analyzer --version)" = "sia-analyzer 0.5.2"
+          sia-analyzer --diagnostics
+          cmp deb_assets/sia.png /usr/share/icons/hicolor/256x256/apps/sia-analyzer.png
+          grep -Fx 'Exec=sia-analyzer' /usr/share/applications/sia-analyzer.desktop
+          grep -Fx 'Icon=sia-analyzer' /usr/share/applications/sia-analyzer.desktop
+          sia-analyzer --headless --bind 127.0.0.1 &
           pid=$!
           trap 'kill "$pid" || true' EXIT
           curl --retry 8 --retry-connrefused --max-time 5 -fsS http://127.0.0.1:8888/ | grep 'Loading SIA'
@@ -40,11 +56,11 @@ jobs:
           kill -0 "$pid"
       - uses: actions/upload-artifact@v4
         with:
-          name: sia-${{ matrix.runner }}
-          path: target/sia_*.deb
+          name: analyzer-${{ matrix.arch }}
+          path: target/sia-analyzer_*.deb
           if-no-files-found: error
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/release/sia-analyzer-0.5.2'
     needs: package
     runs-on: ubuntu-24.04
     permissions:
@@ -52,13 +68,15 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: sia-*
+          pattern: analyzer-*
           merge-multiple: true
-      - env:
+      - name: Publish tested packages
+        env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           for arch in amd64 arm64; do
-            test -f "sia_${GITHUB_REF_NAME#v}-1_${arch}.deb"
+            test -f "sia-analyzer_0.5.2-1_${arch}.deb"
           done
           sha256sum *.deb > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes *.deb SHA256SUMS
+          gh release create v0.5.2 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "SIA Analyzer 0.5.2" --notes "Renamed packages avoid Ubuntu's blockchain sia package. Restores the original window and launcher icon. Built and tested on Ubuntu 24.04 AMD64 and ARM64." *.deb SHA256SUMS
