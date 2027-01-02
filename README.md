@@ -37,16 +37,16 @@ cargo build --release --locked --bin sia
 
 If you already have a checkout, build in that directory so Cargo can reuse what it compiled last time. The browser viewer is included.
 
-## Download SIA Analyzer 0.5.2
+## Download SIA Analyzer 0.5.3
 
-* [Intel and AMD PCs (amd64)](https://github.com/davecrawley/sia/releases/download/v0.5.2/sia-analyzer_0.5.2-1_amd64.deb)
-* [64-bit Raspberry Pi and other ARM64 computers](https://github.com/davecrawley/sia/releases/download/v0.5.2/sia-analyzer_0.5.2-1_arm64.deb)
-* [Release notes and checksums](https://github.com/davecrawley/sia/releases/tag/v0.5.2)
+* [Intel and AMD PCs (amd64)](https://github.com/davecrawley/sia/releases/download/v0.5.3/sia-analyzer_0.5.3-1_amd64.deb)
+* [64-bit Raspberry Pi and other ARM64 computers](https://github.com/davecrawley/sia/releases/download/v0.5.3/sia-analyzer_0.5.3-1_arm64.deb)
+* [Release notes and checksums](https://github.com/davecrawley/sia/releases/tag/v0.5.3)
 
 These packages were built on Ubuntu 24.04. From the directory containing your download run
 
 ```bash
-sudo apt install "./sia-analyzer_0.5.2-1_$(dpkg --print-architecture).deb"
+sudo apt install "./sia-analyzer_0.5.3-1_$(dpkg --print-architecture).deb"
 ```
 
 The [original desktop release](https://github.com/davecrawley/sia/releases/tag/Initial) is still available.
