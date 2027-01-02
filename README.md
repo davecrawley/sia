@@ -37,25 +37,22 @@ cargo build --release --locked --bin sia
 
 If you already have a checkout, build in that directory so Cargo can reuse what it compiled last time. The browser viewer is included.
 
-## SIA Analyzer 0.5.4 development
+## Download SIA Analyzer 0.5.4
 
-The [0.5.4 development branch](https://github.com/davecrawley/sia/tree/release/sia-analyzer-0.5.4) fixes the `sia` shortcut when Ubuntu's blockchain package provides `siac` and `siad` without a `sia` executable. Existing `sia` commands are preserved.
+- [Intel and AMD PCs (amd64)](https://github.com/davecrawley/sia/releases/download/v0.5.4/sia-analyzer_0.5.4-1_amd64.deb)
+- [64-bit Raspberry Pi and other ARM64 computers](https://github.com/davecrawley/sia/releases/download/v0.5.4/sia-analyzer_0.5.4-1_arm64.deb)
+- [Release notes and checksums](https://github.com/davecrawley/sia/releases/tag/v0.5.4)
 
-The 0.5.4 packages have not been published yet. See the [branch README](https://github.com/davecrawley/sia/blob/release/sia-analyzer-0.5.4/README.md) for build instructions.
-
-## Download SIA Analyzer 0.5.3
-
-Latest published packages
-
-* [Intel and AMD PCs (amd64)](https://github.com/davecrawley/sia/releases/download/v0.5.3/sia-analyzer_0.5.3-1_amd64.deb)
-* [64-bit Raspberry Pi and other ARM64 computers](https://github.com/davecrawley/sia/releases/download/v0.5.3/sia-analyzer_0.5.3-1_arm64.deb)
-* [Release notes and checksums](https://github.com/davecrawley/sia/releases/tag/v0.5.3)
-
-These packages were built on Ubuntu 24.04. From the directory containing your download run
+From the download directory run
 
 ```bash
-sudo apt install "./sia-analyzer_0.5.3-1_$(dpkg --print-architecture).deb"
+sudo apt install "./sia-analyzer_0.5.4-1_$(dpkg --print-architecture).deb"
+sia --version
 ```
+
+The installer provides `sia` when the command is unoccupied, including when
+Ubuntu's blockchain package provides only `siac` and `siad`. An existing
+`sia` command is preserved. The full command is `sia-analyzer`.
 
 The [original desktop release](https://github.com/davecrawley/sia/releases/tag/Initial) is still available.
 
