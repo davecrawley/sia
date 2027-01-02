@@ -49,10 +49,11 @@ From the download directory run
 sudo apt install "./sia-analyzer_0.5.4-1_$(dpkg --print-architecture).deb"
 sia --version
 ```
+To run it you can type sia-analyzer or in cases where the sia command is not
+installed for something else you can just type sia. There is a blockchain app
+called sia, but this uses the commands siac and siad so sia can live alongside it.
 
-The installer provides `sia` when the command is unoccupied, including when
-Ubuntu's blockchain package provides only `siac` and `siad`. An existing
-`sia` command is preserved. The full command is `sia-analyzer`.
+sia --help / sia-analyzer --help gives you command line options.
 
 The [original desktop release](https://github.com/davecrawley/sia/releases/tag/Initial) is still available.
 
