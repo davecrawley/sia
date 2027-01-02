@@ -37,19 +37,22 @@ cargo build --release --locked --bin sia
 
 If you already have a checkout, build in that directory so Cargo can reuse what it compiled last time. The browser viewer is included.
 
-## Install SIA Analyzer
+## SIA Analyzer 0.5.4 development
 
-Download the matching package from [SIA Analyzer 0.5.3](https://github.com/davecrawley/sia/releases/tag/v0.5.3).
+This branch fixes the `sia` shortcut on Ubuntu systems where the blockchain
+package supplies `siac` and `siad` but no `sia` executable. The installer
+preserves any existing `sia` command.
 
-- [AMD64 for Intel and AMD PCs](https://github.com/davecrawley/sia/releases/download/v0.5.3/sia-analyzer_0.5.3-1_amd64.deb)
-- [ARM64 for 64-bit Raspberry Pi](https://github.com/davecrawley/sia/releases/download/v0.5.3/sia-analyzer_0.5.3-1_arm64.deb)
-
-From the download directory run
+The latest published packages remain [0.5.3](https://github.com/davecrawley/sia/releases/tag/v0.5.3).
+The 0.5.4 packages have not been published yet. To build this branch locally
+with Rust and `dpkg-dev` installed, run
 
 ```bash
-sudo apt install "./sia-analyzer_0.5.3-1_$(dpkg --print-architecture).deb"
+git clone --branch release/sia-analyzer-0.5.4 https://github.com/davecrawley/sia.git
+cd sia
+bash packaging/build-deb
+sudo apt install "./target/sia-analyzer_0.5.4-1_$(dpkg --print-architecture).deb"
 sia --version
-sia --headless
 ```
 
 The desktop launcher is named **SIA Analyzer** and uses the original singer icon.
