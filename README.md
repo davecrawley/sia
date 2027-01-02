@@ -37,7 +37,15 @@ cargo build --release --locked --bin sia
 
 If you already have a checkout, build in that directory so Cargo can reuse what it compiled last time. The browser viewer is included.
 
+## SIA Analyzer 0.5.4 development
+
+The [0.5.4 development branch](https://github.com/davecrawley/sia/tree/release/sia-analyzer-0.5.4) fixes the `sia` shortcut when Ubuntu's blockchain package provides `siac` and `siad` without a `sia` executable. Existing `sia` commands are preserved.
+
+The 0.5.4 packages have not been published yet. See the [branch README](https://github.com/davecrawley/sia/blob/release/sia-analyzer-0.5.4/README.md) for build instructions.
+
 ## Download SIA Analyzer 0.5.3
+
+Latest published packages
 
 * [Intel and AMD PCs (amd64)](https://github.com/davecrawley/sia/releases/download/v0.5.3/sia-analyzer_0.5.3-1_amd64.deb)
 * [64-bit Raspberry Pi and other ARM64 computers](https://github.com/davecrawley/sia/releases/download/v0.5.3/sia-analyzer_0.5.3-1_arm64.deb)
