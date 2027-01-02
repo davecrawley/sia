@@ -37,14 +37,19 @@ cargo build --release --locked --bin sia
 
 If you already have a checkout, build in that directory so Cargo can reuse what it compiled last time. The browser viewer is included.
 
-## Quick install on Debian or Ubuntu (original release)
+## Download SIA 0.5.1
 
-The [original amd64 package](https://github.com/davecrawley/sia/releases/tag/Initial) is still available if you want to try the early desktop version. For the features described below, build from source.
+* [Intel and AMD PCs (amd64)](https://github.com/davecrawley/sia/releases/download/v0.5.1/sia_0.5.1-1_amd64.deb)
+* [64-bit Raspberry Pi and other ARM64 computers](https://github.com/davecrawley/sia/releases/download/v0.5.1/sia_0.5.1-1_arm64.deb)
+* [Release notes and checksums](https://github.com/davecrawley/sia/releases/tag/v0.5.1)
+
+These packages were built on Ubuntu 24.04. From the directory containing your download run
 
 ```bash
-wget https://github.com/davecrawley/sia/releases/download/Initial/sia_0.0.1-1_amd64.deb
-sudo apt install ./sia_0.0.1-1_amd64.deb
+sudo apt install "./sia_0.5.1-1_$(dpkg --print-architecture).deb"
 ```
+
+The [original desktop release](https://github.com/davecrawley/sia/releases/tag/Initial) is still available.
 
 After installation, run:
 
