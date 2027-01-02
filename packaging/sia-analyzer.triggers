@@ -1,0 +1,3 @@
+# Re-evaluate the short command when the conflicting package changes.
+interest-noawait /usr/bin/siac
+interest-noawait /usr/bin/sia

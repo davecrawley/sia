@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+case "$1" in
+  remove|deconfigure)
+    if update-alternatives --query sia 2>/dev/null | grep -Fxq 'Alternative: /usr/bin/sia-analyzer'; then
+      update-alternatives --remove sia /usr/bin/sia-analyzer
+    fi
+    ;;
+esac

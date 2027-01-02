@@ -39,21 +39,24 @@ If you already have a checkout, build in that directory so Cargo can reuse what 
 
 ## Install SIA Analyzer
 
-Download the matching package from [SIA Analyzer 0.5.2](https://github.com/davecrawley/sia/releases/tag/v0.5.2).
+Download the matching package from [SIA Analyzer 0.5.3](https://github.com/davecrawley/sia/releases/tag/v0.5.3).
 
-- [AMD64 for Intel and AMD PCs](https://github.com/davecrawley/sia/releases/download/v0.5.2/sia-analyzer_0.5.2-1_amd64.deb)
-- [ARM64 for 64-bit Raspberry Pi](https://github.com/davecrawley/sia/releases/download/v0.5.2/sia-analyzer_0.5.2-1_arm64.deb)
+- [AMD64 for Intel and AMD PCs](https://github.com/davecrawley/sia/releases/download/v0.5.3/sia-analyzer_0.5.3-1_amd64.deb)
+- [ARM64 for 64-bit Raspberry Pi](https://github.com/davecrawley/sia/releases/download/v0.5.3/sia-analyzer_0.5.3-1_arm64.deb)
 
 From the download directory run
 
 ```bash
-sudo apt install "./sia-analyzer_0.5.2-1_$(dpkg --print-architecture).deb"
-sia-analyzer --version
-sia-analyzer --headless
+sudo apt install "./sia-analyzer_0.5.3-1_$(dpkg --print-architecture).deb"
+sia --version
+sia --headless
 ```
 
 The desktop launcher is named **SIA Analyzer** and uses the original singer icon.
-The package and command have distinct names from Ubuntu's blockchain `sia`.
+The package is named `sia-analyzer` and always provides the `sia-analyzer` command.
+When Ubuntu’s blockchain `sia` package is absent, the installer also provides
+`sia` as a shortcut. Installing the blockchain package later removes the shortcut.
+If another administrator-managed `sia` command already exists, it is left alone.
 The optional helper is installed in /usr/libexec. Existing administrator-managed
 /usr/local/libexec/sia-perf takes precedence. Installation starts no servers
 and grants no capabilities.

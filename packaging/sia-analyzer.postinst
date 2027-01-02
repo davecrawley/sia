@@ -1,0 +1,31 @@
+#!/bin/sh
+set -e
+
+# Offer the short command only when no other package or administrator owns it.
+case "$1" in
+  configure|triggered) ;;
+  *) exit 0 ;;
+esac
+remove_alias() {
+  if update-alternatives --query sia 2>/dev/null | grep -Fxq 'Alternative: /usr/bin/sia-analyzer'; then
+    update-alternatives --remove sia /usr/bin/sia-analyzer
+  fi
+}
+status=$(dpkg-query -W -f='${db:Status-Status}' sia 2>/dev/null || true)
+case "$status" in
+  ""|not-installed|config-files) ;;
+  *) remove_alias; exit 0 ;;
+esac
+
+if dpkg-query -S /usr/bin/sia >/dev/null 2>&1; then
+  remove_alias
+  exit 0
+fi
+if [ -e /usr/bin/sia ] || [ -L /usr/bin/sia ]; then
+  # Only manage a link already belonging to this alternatives group.
+  [ "$(readlink /usr/bin/sia || true)" = /etc/alternatives/sia ] || exit 0
+fi
+if update-alternatives --query sia >/dev/null 2>&1; then
+  update-alternatives --query sia | grep -Fxq 'Alternative: /usr/bin/sia-analyzer' || exit 0
+fi
+update-alternatives --install /usr/bin/sia sia /usr/bin/sia-analyzer 50

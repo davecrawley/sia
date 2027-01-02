@@ -17,8 +17,11 @@ install -Dm644 deb_assets/sia.png "$root/usr/share/icons/hicolor/256x256/apps/si
 install -Dm644 LICENSE "$root/usr/share/doc/sia-analyzer/copyright"
 install -Dm644 README.md "$root/usr/share/doc/sia-analyzer/README.md"
 install -Dm644 packaging/sia.service "$root/usr/lib/systemd/user/sia-analyzer.service"
+install -Dm755 packaging/sia-analyzer.postinst "$root/DEBIAN/postinst"
+install -Dm755 packaging/sia-analyzer.prerm "$root/DEBIAN/prerm"
+install -Dm644 packaging/sia-analyzer.triggers "$root/DEBIAN/triggers"
 cd "$stage"
-mkdir debian pkg/DEBIAN
+mkdir debian
 touch debian/control
 deps=$(dpkg-shlibdeps -O pkg/usr/bin/sia-analyzer pkg/usr/libexec/sia-analyzer-perf | sed -n 's/^shlibs:Depends=//p')
 test -n "$deps"
