@@ -54,8 +54,8 @@ sia --headless
 
 The desktop launcher is named **SIA Analyzer** and uses the original singer icon.
 The package is named `sia-analyzer` and always provides the `sia-analyzer` command.
-When Ubuntu’s blockchain `sia` package is absent, the installer also provides
-`sia` as a shortcut. Installing the blockchain package later removes the shortcut.
+The installer provides `sia` as a shortcut when that command is unoccupied.
+Ubuntu’s blockchain package can coexist when it provides only `siac` and `siad`.
 If another administrator-managed `sia` command already exists, it is left alone.
 The optional helper is installed in /usr/libexec. Existing administrator-managed
 /usr/local/libexec/sia-perf takes precedence. Installation starts no servers
