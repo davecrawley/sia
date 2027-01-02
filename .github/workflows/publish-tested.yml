@@ -1,0 +1,38 @@
+name: Publish tested SIA 0.5.1 packages
+on:
+  push:
+    branches: [release/sia-0.5.1]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify tested packages and publish together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          gh run download 53202104685 -R "$repo" -n sia-ubuntu-24.04
+          gh run download 53202104685 -R "$repo" -n sia-ubuntu-24.04-arm
+          cat >SHA256SUMS <<'SUMS'
+          fcd30e1398fcb38d67273e24bc2c572f43077d301ff1ee5e14debe22dc2d72b7  sia_0.5.1-1_amd64.deb
+          d9db30c8fe557b203196029bb0a3c7453c6f09795b682a32aaf3a0c5d3c67b9a  sia_0.5.1-1_arm64.deb
+          SUMS
+          sha256sum -c SHA256SUMS
+          cat >notes.md <<'END'
+          Desktop and headless monitoring for Ubuntu 24.04 and newer. Includes Raspberry Pi sensor support, a headless watchdog, browser reconnection and diagnostics.
+
+          Choose **amd64** for Intel and AMD PCs or **arm64** for a Raspberry Pi with 64-bit Ubuntu. From the directory containing the download run
+
+          ```bash
+          sudo apt install "./sia_0.5.1-1_$(dpkg --print-architecture).deb"
+          sia
+          ```
+
+          The optional user service binds to localhost. Run `sia --help` for LAN settings. The LAN viewer uses unencrypted HTTP and is intended for trusted networks.
+          END
+          gh release create v0.5.1 -R "$repo" --target f21941eacf95175c78734056c40faaaa63c33ea5 --title 'SIA 0.5.1' --notes-file notes.md sia_0.5.1-1_amd64.deb sia_0.5.1-1_arm64.deb SHA256SUMS
+          gh release view v0.5.1 -R "$repo" --json url,assets,isDraft
