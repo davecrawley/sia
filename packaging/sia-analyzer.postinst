@@ -11,12 +11,6 @@ remove_alias() {
     update-alternatives --remove sia /usr/bin/sia-analyzer
   fi
 }
-status=$(dpkg-query -W -f='${db:Status-Status}' sia 2>/dev/null || true)
-case "$status" in
-  ""|not-installed|config-files) ;;
-  *) remove_alias; exit 0 ;;
-esac
-
 if dpkg-query -S /usr/bin/sia >/dev/null 2>&1; then
   remove_alias
   exit 0
