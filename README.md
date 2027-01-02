@@ -37,23 +37,22 @@ cargo build --release --locked --bin sia
 
 If you already have a checkout, build in that directory so Cargo can reuse what it compiled last time. The browser viewer is included.
 
-## SIA Analyzer 0.5.4 development
+## Download SIA Analyzer 0.5.4
 
-This branch fixes the `sia` shortcut on Ubuntu systems where the blockchain
-package supplies `siac` and `siad` but no `sia` executable. The installer
-preserves any existing `sia` command.
+- [Intel and AMD PCs (amd64)](https://github.com/davecrawley/sia/releases/download/v0.5.4/sia-analyzer_0.5.4-1_amd64.deb)
+- [64-bit Raspberry Pi and other ARM64 computers](https://github.com/davecrawley/sia/releases/download/v0.5.4/sia-analyzer_0.5.4-1_arm64.deb)
+- [Release notes and checksums](https://github.com/davecrawley/sia/releases/tag/v0.5.4)
 
-The latest published packages remain [0.5.3](https://github.com/davecrawley/sia/releases/tag/v0.5.3).
-The 0.5.4 packages have not been published yet. To build this branch locally
-with Rust and `dpkg-dev` installed, run
+From the download directory run
 
 ```bash
-git clone --branch release/sia-analyzer-0.5.4 https://github.com/davecrawley/sia.git
-cd sia
-bash packaging/build-deb
-sudo apt install "./target/sia-analyzer_0.5.4-1_$(dpkg --print-architecture).deb"
+sudo apt install "./sia-analyzer_0.5.4-1_$(dpkg --print-architecture).deb"
 sia --version
 ```
+
+The installer provides `sia` when the command is unoccupied, including when
+Ubuntu's blockchain package provides only `siac` and `siad`. An existing
+`sia` command is preserved. The full command is `sia-analyzer`.
 
 The desktop launcher is named **SIA Analyzer** and uses the original singer icon.
 The package is named `sia-analyzer` and always provides the `sia-analyzer` command.
