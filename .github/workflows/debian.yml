@@ -39,7 +39,7 @@ jobs:
           test "$(readlink -f /usr/bin/sia)" = /usr/bin/sia-analyzer
           # Install a stand-in for Ubuntu's blockchain package after Analyzer.
           mkdir -p /tmp/other/DEBIAN /tmp/other/usr/bin
-          printf 'Package: sia\\nVersion: 1.3.0-4build1\\nArchitecture: %s\\nMaintainer: Test <test@example.org>\\nDescription: Package name collision fixture\\n' "$ARCH" > /tmp/other/DEBIAN/control
+          printf 'Package: sia\nVersion: 1.3.0-4build1\nArchitecture: %s\nMaintainer: Test <test@example.org>\nDescription: Package name collision fixture\n' "$ARCH" > /tmp/other/DEBIAN/control
           echo '#!/bin/sh' > /tmp/other/usr/bin/siac
           chmod 755 /tmp/other/usr/bin/siac
           dpkg-deb --build /tmp/other /tmp/other.deb
